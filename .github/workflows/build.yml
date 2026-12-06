@@ -96,21 +96,31 @@ jobs:
             --source-dir dist/firefox \
             --artifacts-dir dist/signed \
             --channel listed \
+            --approval-timeout 0 \
             --api-key "$WEB_EXT_API_KEY" \
             --api-secret "$WEB_EXT_API_SECRET" \
             "${sign_args[@]}" \
             --no-input
           VERSION=$(jq -r '.version' dist/firefox/manifest.json)
-          mv dist/signed/*.xpi "dist/${SLUG}-firefox-${VERSION}.xpi"
+          if compgen -G "dist/signed/*.xpi" > /dev/null; then
+            mv dist/signed/*.xpi "dist/${SLUG}-firefox-${VERSION}.xpi"
+          else
+            echo "no signed XPI yet; AMO review is pending"
+          fi
 
       - name: grab firefox build (fallback)
-        if: steps.sign.outcome == 'failure'
+        if: always()
+        continue-on-error: true
         env:
           AMO_SLUG: ehnewtab
         run: |
           VERSION=$(jq -r '.version' dist/firefox/manifest.json)
           OUT="dist/${SLUG}-firefox-${VERSION}.xpi"
-          echo "oops! grabbing the XPI of ${VERSION}"
+          if [[ -f "$OUT" ]]; then
+            echo "signed XPI already here: $OUT"
+            exit 0
+          fi
+          echo "trying to grab the XPI of ${VERSION} from AMO"
           if curl -fsSL "https://addons.mozilla.org/api/v5/addons/addon/${AMO_SLUG}/versions/${VERSION}/" -o /tmp/amo-version.json; then
             AMO_FILE=$(jq -r '.file.url // empty' /tmp/amo-version.json)
             if [[ -n "$AMO_FILE" ]] && curl -fsSL "$AMO_FILE" -o "$OUT"; then
@@ -118,7 +128,7 @@ jobs:
               exit 0
             fi
           fi
-          echo "::warning::wasn't able to grab a ver for it!!!!!!!!!!!!!!!"
+          echo "::notice::signed XPI is not ready yet; AMO will publish it after review: https://addons.mozilla.org/en-US/developers/addon/${AMO_SLUG}/versions/"
 
       - name: build chrome variants
         run: |
@@ -202,19 +212,28 @@ jobs:
           if changelog:
               out.append("## Changelog")
               out.extend(changelog)
-          out.append(
-              "### Firefox\n\n"
-              "| build | download |\n"
-              "| --- | --- |\n"
-              f"| zip | [ehs-new-tab-firefox-{version}.zip]({base}/ehs-new-tab-firefox-{version}.zip) |\n"
-              f"| signed xpi | [ehs-new-tab-firefox-{version}.xpi]({base}/ehs-new-tab-firefox-{version}.xpi) |"
-          )
+          slug = os.environ.get("SLUG", "ehs-new-tab")
+          firefox_rows = [
+              "### Firefox\n",
+              "| build | download |",
+              "| --- | --- |",
+              f"| zip | [{slug}-firefox-{version}.zip]({base}/{slug}-firefox-{version}.zip) |",
+          ]
+          if os.path.exists(f"dist/{slug}-firefox-{version}.xpi"):
+              firefox_rows.append(
+                  f"| signed xpi | [{slug}-firefox-{version}.xpi]({base}/{slug}-firefox-{version}.xpi) |"
+              )
+          else:
+              firefox_rows.append(
+                  "| signed xpi | pending AMO review |"
+              )
+          out.append("\n".join(firefox_rows))
           out.append(
               "### Chrome\n\n"
               "| variant | download |\n"
               "| --- | --- |\n"
-              f"| forced (store-compliant) | [ehs-new-tab-chrome-{version}-forced.zip]({base}/ehs-new-tab-chrome-{version}-forced.zip) |\n"
-              f"| unlocked (sideload) | [ehs-new-tab-chrome-{version}-unlocked.zip]({base}/ehs-new-tab-chrome-{version}-unlocked.zip) |"
+              f"| forced (store-compliant) | [{slug}-chrome-{version}-forced.zip]({base}/{slug}-chrome-{version}-forced.zip) |\n"
+              f"| unlocked (sideload) | [{slug}-chrome-{version}-unlocked.zip]({base}/{slug}-chrome-{version}-unlocked.zip) |"
           )
 
           with open("release-notes.md", "w", encoding="utf-8") as f:

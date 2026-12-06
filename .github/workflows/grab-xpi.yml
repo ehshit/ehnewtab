@@ -1,0 +1,86 @@
+name: grab firefox xpi
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "version to grab (e.g. 1.0.4)"
+        required: true
+      tag:
+        description: "git tag with the release (e.g. v1.0.4)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  SLUG: ehs-new-tab
+  AMO_SLUG: ehnewtab
+
+jobs:
+  grab:
+    runs-on: ubuntu-latest
+    steps:
+      - name: grab xpi from AMO
+        env:
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          OUT="${SLUG}-firefox-${VERSION}.xpi"
+          echo "looking for ${VERSION} on AMO"
+          if ! curl -fsSL "https://addons.mozilla.org/api/v5/addons/addon/${AMO_SLUG}/versions/${VERSION}/" -o /tmp/amo-version.json; then
+            echo "::error::could not fetch ${VERSION} from AMO — not approved yet or wrong version"
+            exit 1
+          fi
+          AMO_FILE=$(jq -r '.file.url // empty' /tmp/amo-version.json)
+          if [[ -z "$AMO_FILE" ]]; then
+            echo "::error::AMO has no signed file for ${VERSION} yet (still pending review?)"
+            exit 1
+          fi
+          curl -fsSL "$AMO_FILE" -o "$OUT"
+          ls -l "$OUT"
+
+      - name: upload xpi to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          OUT="${SLUG}-firefox-${VERSION}.xpi"
+          if ! gh release view "$TAG" > /dev/null 2>&1; then
+            echo "::error::no GitHub release found for ${TAG}"
+            exit 1
+          fi
+          gh release upload "$TAG" "$OUT" --clobber
+
+      - name: update release notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --json body -q .body > release-notes.md
+          python3 - <<'PY'
+          import os
+          import re
+
+          version = os.environ["VERSION"]
+          tag = os.environ["TAG"]
+          slug = os.environ.get("SLUG", "ehs-new-tab")
+          repo = os.environ["GITHUB_REPOSITORY"]
+          url = f"https://github.com/{repo}/releases/download/{tag}/{slug}-firefox-{version}.xpi"
+          row = f"| signed xpi | [{slug}-firefox-{version}.xpi]({url}) |"
+
+          body = open("release-notes.md", encoding="utf-8").read()
+
+          if re.search(r"(?m)^\| signed xpi \|.*$", body):
+              body = re.sub(r"(?m)^\| signed xpi \|.*$", row, body, count=1)
+          else:
+              body = body.rstrip() + "\n\n### Firefox\n\n| build | download |\n| --- | --- |\n" + row + "\n"
+
+          open("release-notes.md", "w", encoding="utf-8").write(body)
+          PY
+          gh release edit "$TAG" --notes-file release-notes.md
