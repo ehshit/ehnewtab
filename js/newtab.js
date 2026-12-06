@@ -63,6 +63,12 @@
     doodleDate: '',
     engine: 'ddg',
     customEngines: [],
+    showBookmarks: true,
+    addRecentBookmarks: false,
+    bookmarkAlign: 'center',
+    separateRecents: false,
+    bookmarks: [],
+    hiddenRecentSites: [],
     clock24: true,
     theme: 'eh',
     searchPos: 'center',
@@ -92,6 +98,12 @@
     'doodleDate',
     'engine',
     'customEngines',
+    'showBookmarks',
+    'addRecentBookmarks',
+    'bookmarkAlign',
+    'separateRecents',
+    'bookmarks',
+    'hiddenRecentSites',
     'clock24',
     'theme',
     'searchPos',
@@ -106,6 +118,8 @@
   let state = { ...DEFAULTS };
   let saveTimer = 0;
   let toastTimer = 0;
+  let toastActionTimer = 0;
+  let editingBookmarkId = null;
   let bgToken = 0;
   let settingsTab = 'look';
 
@@ -617,6 +631,663 @@
     }
   };
 
+  const MAX_BOOKMARK_ICON = 128;
+  const FAVICON_TTL = 7 * 24 * 60 * 60 * 1000;
+  const TOP_SITES_TTL = 6 * 60 * 60 * 1000;
+
+  let faviconCache = {};
+  let faviconCacheLoaded = false;
+  const faviconPending = new Set();
+  let lastRecentSites = [];
+
+  const faviconHost = (value) => {
+    try {
+      return new URL(value).hostname.replace(/^www\./i, '');
+    } catch {
+      return '';
+    }
+  };
+
+  const getFaviconUrl = (value) => {
+    try {
+      const url = new URL(value);
+      if (!['http:', 'https:'].includes(url.protocol)) return '';
+      const host = url.hostname;
+      if (!host) return '';
+      return `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`;
+    } catch {
+      return '';
+    }
+  };
+
+  const loadFaviconCache = async () => {
+    try {
+      const stored = await ext.storage.local.get('faviconCache');
+      faviconCache = stored.faviconCache && typeof stored.faviconCache === 'object' ? stored.faviconCache : {};
+    } catch {
+      faviconCache = {};
+    }
+    faviconCacheLoaded = true;
+  };
+
+  const saveFaviconCache = async () => {
+    const now = Date.now();
+    const entries = Object.entries(faviconCache);
+    if (entries.length > 100) {
+      faviconCache = Object.fromEntries(
+        entries.sort((a, b) => (b[1].fetchedAt || 0) - (a[1].fetchedAt || 0)).slice(0, 100)
+      );
+    } else {
+      for (const [host, entry] of entries) {
+        if (!entry || !entry.fetchedAt || now - entry.fetchedAt > FAVICON_TTL) delete faviconCache[host];
+      }
+    }
+    try {
+      await ext.storage.local.set({ faviconCache });
+    } catch {}
+  };
+
+  const getCachedFavicon = (value) => {
+    const host = faviconHost(value);
+    if (!host) return '';
+    const entry = faviconCache[host];
+    if (!entry) return '';
+    if (entry.failed || Date.now() - entry.fetchedAt > FAVICON_TTL) return '';
+    return entry.data || '';
+  };
+
+  const bytesToDataUrl = (buffer, contentType) => {
+    const bytes = new Uint8Array(buffer);
+    let binary = '';
+    const chunk = 0x8000;
+    for (let index = 0; index < bytes.length; index += chunk) {
+      binary += String.fromCharCode.apply(null, bytes.subarray(index, index + chunk));
+    }
+    return `data:${contentType || 'image/x-icon'};base64,${btoa(binary)}`;
+  };
+
+  const fetchFavicon = async (host) => {
+    const remote = `https://icons.duckduckgo.com/ip3/${encodeURIComponent(host)}.ico`;
+    try {
+      const result = await ext.runtime.sendMessage({ type: 'mew-fetch-bytes', url: remote });
+      if (result && result.ok && result.buffer) {
+        return bytesToDataUrl(result.buffer, result.contentType);
+      }
+    } catch {}
+    return '';
+  };
+
+  const ensureFavicon = async (value) => {
+    const host = faviconHost(value);
+    if (!host || faviconPending.has(host)) return;
+    const entry = faviconCache[host];
+    if (entry && (entry.failed || Date.now() - entry.fetchedAt < FAVICON_TTL)) return;
+    faviconPending.add(host);
+    try {
+      if (!faviconCacheLoaded) await loadFaviconCache();
+      const data = await fetchFavicon(host);
+      faviconCache[host] = { data, fetchedAt: Date.now(), failed: !data };
+      await saveFaviconCache();
+      renderBookmarks();
+      renderBookmarkSettings();
+      if (lastRecentSites.length) renderRecentSites(lastRecentSites);
+    } finally {
+      faviconPending.delete(host);
+    }
+  };
+
+  const iconForUrl = (value, provided) => {
+    if (provided && provided.startsWith('data:')) return provided;
+    const cached = getCachedFavicon(value);
+    if (cached) return cached;
+    const remote = getFaviconUrl(value);
+    if (remote) ensureFavicon(value);
+    return provided || remote || '';
+  };
+
+  const bookmarkIcon = (bookmark) => iconForUrl(bookmark.url, bookmark.icon);
+
+  const normalizeBookmarkUrl = (raw) => {
+    const trimmed = String(raw || '').trim();
+    if (!trimmed) return '';
+    return directUrl(trimmed) || '';
+  };
+
+  const bookmarkNameFromUrl = (url) => {
+    try {
+      const parsed = new URL(url);
+      const parts = parsed.hostname.split('.');
+      const core = parts.length > 1 ? parts[parts.length - 2] : parts[0];
+      return core.replace(/^www\./i, '').replace(/[-_]+/g, ' ').trim() || parsed.hostname;
+    } catch {
+      return 'bookmark';
+    }
+  };
+
+  const shrinkIcon = (file) =>
+    new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('read failed'));
+      reader.onload = () => {
+        const image = new Image();
+        image.onerror = () => reject(new Error('decode failed'));
+        image.onload = () => {
+          const side = MAX_BOOKMARK_ICON;
+          const scale = Math.min(1, side / Math.max(image.width, image.height));
+          const width = Math.max(1, Math.round(image.width * scale));
+          const height = Math.max(1, Math.round(image.height * scale));
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const context = canvas.getContext('2d');
+          context.drawImage(image, 0, 0, width, height);
+          resolve(canvas.toDataURL('image/png'));
+        };
+        image.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    });
+
+  const renderBookmarkSettings = () => {
+    const list = $('#bookmarkSettingsList');
+    if (!list) return;
+    list.textContent = '';
+    const bookmarks = Array.isArray(state.bookmarks) ? state.bookmarks : [];
+    if (!bookmarks.length) {
+      const empty = document.createElement('p');
+      empty.className = 'hint';
+      empty.textContent = 'no bookmarks yet!';
+      list.append(empty);
+      return;
+    }
+    for (const bookmark of bookmarks) {
+      const row = document.createElement('div');
+      row.className = 'engine-item';
+      const meta = document.createElement('div');
+      meta.className = 'engine-meta';
+      const name = document.createElement('span');
+      name.className = 'engine-name';
+      name.textContent = bookmark.name;
+      const url = document.createElement('span');
+      url.className = 'engine-url';
+      url.textContent = bookmark.url;
+      meta.append(name, url);
+      const actions = document.createElement('div');
+      actions.className = 'engine-actions';
+      const edit = document.createElement('button');
+      edit.className = 'engine-del';
+      edit.type = 'button';
+      edit.textContent = 'edit';
+      edit.addEventListener('click', () => openBookmarkModal(bookmark));
+      const del = document.createElement('button');
+      del.className = 'engine-del';
+      del.type = 'button';
+      del.textContent = 'remove';
+      del.addEventListener('click', () => removeBookmark(bookmark.id));
+      actions.append(edit, del);
+      row.append(meta, actions);
+      list.append(row);
+    }
+  };
+
+  const renderBookmarks = () => {
+    const section = $('#bookmarks');
+    const list = $('#bookmarkList');
+    if (!section || !list) return;
+    section.hidden = !state.showBookmarks;
+    section.dataset.align = state.bookmarkAlign === 'left' ? 'left' : 'center';
+    section.classList.toggle('separate-recents', Boolean(state.addRecentBookmarks && state.separateRecents));
+    if (!state.showBookmarks) return;
+    list.textContent = '';
+    if (state.addRecentBookmarks && !state.separateRecents) {
+      const hidden = new Set(state.hiddenRecentSites || []);
+      const recents = (lastRecentSites || []).filter((site) =>
+        !hidden.has(site.url) && !(state.bookmarks || []).some((bookmark) => bookmark.url === site.url)
+      );
+      for (const site of recents) list.append(recentItemElement(site, true));
+    }
+    const bookmarks = Array.isArray(state.bookmarks) ? state.bookmarks : [];
+    for (const bookmark of bookmarks) {
+      const item = document.createElement('a');
+      item.className = 'bookmark-item';
+      item.href = bookmark.url;
+      item.title = bookmark.name;
+      const iconWrap = document.createElement('span');
+      iconWrap.className = 'bookmark-icon';
+      const iconSrc = bookmarkIcon(bookmark);
+      if (iconSrc) {
+        const image = document.createElement('img');
+        image.src = iconSrc;
+        image.alt = '';
+        image.loading = 'lazy';
+        image.referrerPolicy = 'no-referrer';
+        image.onerror = () => {
+          image.remove();
+          iconWrap.textContent = String(bookmark.name || '?').slice(0, 1).toUpperCase();
+        };
+        iconWrap.append(image);
+      } else {
+        iconWrap.textContent = String(bookmark.name || '?').slice(0, 1).toUpperCase();
+      }
+      const label = document.createElement('span');
+      label.className = 'bookmark-name';
+      label.textContent = bookmark.name;
+      const edit = document.createElement('button');
+      edit.className = 'bookmark-edit';
+      edit.type = 'button';
+      edit.title = 'edit bookmark';
+      edit.textContent = '✎';
+      edit.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openBookmarkModal(bookmark);
+      });
+      const remove = document.createElement('button');
+      remove.className = 'bookmark-remove';
+      remove.type = 'button';
+      remove.title = 'remove bookmark';
+      remove.textContent = '×';
+      remove.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        removeBookmark(bookmark.id);
+      });
+      item.append(iconWrap, label, remove, edit);
+      list.append(item);
+    }
+  };
+
+  const saveBookmarks = async () => {
+    await saveLight();
+    renderBookmarks();
+    renderBookmarkSettings();
+  };
+
+  const addBookmark = async (bookmark, options = {}) => {
+    const { silent = false } = options;
+    const normal = {
+      id: bookmark.id || `bm-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+      name: String(bookmark.name || '').trim() || bookmarkNameFromUrl(bookmark.url),
+      url: bookmark.url,
+      icon: bookmark.icon || '',
+    };
+    if (!normal.url) {
+      if (!silent) toast('that bookmark has no site');
+      return false;
+    }
+    if ((state.bookmarks || []).some((item) => item.url === normal.url)) {
+      if (!silent) toast('that one is already bookmarked');
+      return false;
+    }
+    state.bookmarks = [...(state.bookmarks || []), normal];
+    await saveBookmarks();
+    if (!silent) toast('bookmark added');
+    return true;
+  };
+
+  const removeBookmark = async (id) => {
+    const list = state.bookmarks || [];
+    const index = list.findIndex((item) => item.id === id);
+    if (index === -1) return;
+    const removed = list[index];
+    state.bookmarks = list.filter((item) => item.id !== id);
+    await saveBookmarks();
+    toastAction('bookmark removed', 'undo', async () => {
+      const current = state.bookmarks || [];
+      current.splice(Math.min(index, current.length), 0, removed);
+      state.bookmarks = current;
+      await saveBookmarks();
+    });
+  };
+
+  const openBookmarkModal = (bookmark = null) => {
+    const modal = $('#bookmarkModal');
+    if (!modal) return;
+    editingBookmarkId = bookmark && bookmark.id ? bookmark.id : null;
+    $('#bookmarkName').value = bookmark ? bookmark.name : '';
+    $('#bookmarkUrl').value = bookmark ? bookmark.url : '';
+    $('#bookmarkUseFavicon').checked = bookmark
+      ? !(bookmark.icon && String(bookmark.icon).startsWith('data:'))
+      : true;
+    $('#bookmarkIconFile').value = '';
+    const title = $('#bookmarkModalTitle');
+    if (title) title.textContent = bookmark ? 'edit bookmark' : 'add bookmark';
+    const save = $('#bookmarkSave');
+    if (save) save.textContent = bookmark ? 'save' : 'add';
+    $('#bookmarkIconInfo').textContent = bookmark && bookmark.icon
+      ? 'using the current icon. pick a new one or use the favicon.'
+      : 'leave the icon empty and we will grab the favicon for you!';
+    $('#bookmarkUploadWrap').style.opacity = $('#bookmarkUseFavicon').checked ? '1' : '0.65';
+    modal.hidden = false;
+    requestAnimationFrame(() => modal.classList.add('show'));
+    setTimeout(() => $('#bookmarkName').focus(), 50);
+  };
+
+  const closeBookmarkModal = () => {
+    const modal = $('#bookmarkModal');
+    if (!modal) return;
+    modal.classList.remove('show');
+    setTimeout(() => {
+      modal.hidden = true;
+    }, 180);
+  };
+
+  const saveBookmarkFromModal = async () => {
+    const url = normalizeBookmarkUrl($('#bookmarkUrl').value);
+    if (!url) {
+      toast('that site url is not valid');
+      return;
+    }
+    let name = $('#bookmarkName').value.trim();
+    if (!name) name = bookmarkNameFromUrl(url);
+    const existing = editingBookmarkId
+      ? (state.bookmarks || []).find((item) => item.id === editingBookmarkId)
+      : null;
+    let icon = '';
+    const file = $('#bookmarkIconFile').files?.[0];
+    if (file) {
+      try {
+        icon = await shrinkIcon(file);
+      } catch (error) {
+        console.warn('[mew tab] icon upload failed', error);
+        toast('could not read that icon :c');
+        return;
+      }
+    } else if ($('#bookmarkUseFavicon').checked) {
+      icon = getFaviconUrl(url);
+    } else if (existing) {
+      icon = existing.icon || '';
+    }
+    if (editingBookmarkId && existing) {
+      if ((state.bookmarks || []).some((item) => item.id !== editingBookmarkId && item.url === url)) {
+        toast('that one is already bookmarked');
+        return;
+      }
+      existing.name = name;
+      existing.url = url;
+      existing.icon = icon;
+      await saveBookmarks();
+      toast('bookmark updated');
+      closeBookmarkModal();
+      return;
+    }
+    if (await addBookmark({ name, url, icon })) closeBookmarkModal();
+  };
+
+  const topSitesAvailable = () => Boolean(ext.topSites && typeof ext.topSites.get === 'function');
+
+  const readTopSites = async (limit = 8) => {
+    if (!topSitesAvailable()) return [];
+    try {
+      const stored = await ext.storage.local.get('topSitesCache');
+      const cache = stored.topSitesCache;
+      if (cache && Array.isArray(cache.items) && Date.now() - cache.fetchedAt < TOP_SITES_TTL) {
+        return cache.items.slice(0, limit);
+      }
+    } catch {}
+    let sites = [];
+    try {
+      sites = await ext.topSites.get({ limit, includeFavicon: true });
+    } catch {
+      try {
+        sites = await ext.topSites.get({ limit });
+      } catch {
+        sites = [];
+      }
+    }
+    if (Array.isArray(sites) && sites.length) {
+      try {
+        await ext.storage.local.set({ topSitesCache: { fetchedAt: Date.now(), items: sites } });
+      } catch {}
+    }
+    return Array.isArray(sites) ? sites : [];
+  };
+
+  const recentItemElement = (site, inline = false) => {
+    let host = '';
+    try {
+      host = new URL(site.url).hostname.replace(/^www\./i, '');
+    } catch {}
+    const item = document.createElement('a');
+    item.className = inline ? 'bookmark-item recent-inline' : 'recent-item';
+    item.href = site.url;
+    item.title = site.title || host;
+    const icon = document.createElement('img');
+    icon.alt = '';
+    icon.loading = 'lazy';
+    icon.referrerPolicy = 'no-referrer';
+    icon.src = iconForUrl(site.url, site.favicon);
+    let iconWrap = null;
+    if (inline) {
+      iconWrap = document.createElement('span');
+      iconWrap.className = 'bookmark-icon';
+      iconWrap.append(icon);
+    }
+    icon.onerror = () => {
+      icon.remove();
+      const fallback = document.createElement('span');
+      fallback.className = inline ? 'bookmark-fallback' : 'recent-fallback';
+      fallback.textContent = String(host || site.title || '?').slice(0, 1).toUpperCase();
+      if (inline && iconWrap) iconWrap.append(fallback);
+      else item.prepend(fallback);
+    };
+    const label = document.createElement('span');
+    label.className = inline ? 'bookmark-name' : 'recent-name';
+    label.textContent = site.title || host;
+    const already = (state.bookmarks || []).some((bookmark) => bookmark.url === site.url);
+    const add = document.createElement('button');
+    add.className = 'recent-bookmark';
+    add.type = 'button';
+    add.title = already ? 'already bookmarked' : 'bookmark this site';
+    add.textContent = already ? '★' : '☆';
+    add.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (already) {
+        toast('that one is already bookmarked');
+        return;
+      }
+      if (await addBookmark({ name: site.title || host, url: site.url, icon: iconForUrl(site.url, site.favicon) })) {
+        add.textContent = '★';
+        renderBookmarks();
+      }
+    });
+    const remove = document.createElement('button');
+    remove.className = 'bookmark-remove';
+    remove.type = 'button';
+    remove.title = 'remove from recent';
+    remove.textContent = '×';
+    remove.addEventListener('click', async (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      state.hiddenRecentSites = [...(state.hiddenRecentSites || []), site.url];
+      await saveLight();
+      lastRecentSites = lastRecentSites.filter((item) => item.url !== site.url);
+      renderRecentSites(lastRecentSites);
+      renderBookmarks();
+    });
+    if (inline) {
+      const badge = document.createElement('span');
+      badge.className = 'recent-badge';
+      badge.textContent = '(recent)';
+      item.append(iconWrap || icon, label, badge, add, remove);
+    } else {
+      item.append(icon, label, add, remove);
+    }
+    return item;
+  };
+
+  const renderRecentSites = (sites) => {
+    const section = $('#recentSites');
+    const list = $('#recentList');
+    if (!section || !list) return;
+    const allowed = state.showBookmarks && state.addRecentBookmarks && state.separateRecents && topSitesAvailable() && sites.length > 0;
+    section.hidden = !allowed;
+    section.dataset.align = state.bookmarkAlign === 'left' ? 'left' : 'center';
+    if (!allowed) return;
+    list.textContent = '';
+    for (const site of sites) list.append(recentItemElement(site, false));
+  };
+
+  const applyRecentBookmarks = async (sites) => {
+    if (!state.addRecentBookmarks || !state.showBookmarks || !sites.length) return;
+    let changed = false;
+    for (const site of sites) {
+      const url = normalizeBookmarkUrl(site.url);
+      if (!url) continue;
+      if ((state.bookmarks || []).some((item) => item.url === url)) continue;
+      state.bookmarks = [
+        ...(state.bookmarks || []),
+        {
+          id: `bm-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
+          name: site.title || bookmarkNameFromUrl(url),
+          url,
+          icon: iconForUrl(url, site.favicon),
+        },
+      ];
+      changed = true;
+    }
+    if (changed) await saveBookmarks();
+  };
+
+  const refreshRecentSites = async () => {
+    const available = topSitesAvailable();
+    if (state.addRecentBookmarks) {
+      const hidden = new Set(state.hiddenRecentSites || []);
+      const sites = (await readTopSites(20)).filter((site) => !hidden.has(site.url)).slice(0, 8);
+      lastRecentSites = sites;
+      renderRecentSites(sites);
+      renderBookmarks();
+      await applyRecentBookmarks(sites);
+    } else {
+      state.separateRecents = false;
+      lastRecentSites = [];
+      renderRecentSites([]);
+      renderBookmarks();
+    }
+    const checkbox = $('#addRecentBookmarks');
+    const separate = $('#separateRecents');
+    const hint = $('#recentBookmarksHint');
+    if (checkbox) {
+      checkbox.disabled = !available || !state.showBookmarks;
+      checkbox.title = !available
+        ? 'recent sites are not available in this browser'
+        : !state.showBookmarks
+          ? 'enable show bookmarks first'
+          : '';
+    }
+    if (separate) {
+      separate.checked = Boolean(state.addRecentBookmarks && state.separateRecents);
+      separate.disabled = !available || !state.showBookmarks || !state.addRecentBookmarks;
+      separate.title = !available
+        ? 'recent sites are not available in this browser'
+        : !state.showBookmarks
+          ? 'enable show bookmarks first'
+          : !state.addRecentBookmarks
+            ? 'turn on add bookmarks from any recent site first'
+            : '';
+    }
+    if (hint) {
+      hint.textContent = !available
+        ? 'recent sites are not available in this browser, sorry!'
+        : !state.showBookmarks
+          ? 'turn on show bookmarks to see, the bookmarks!'
+          : !state.addRecentBookmarks
+            ? 'recents are off, turn it on when you want it!'
+            : 'pull the sites you visit the most so it shows as bookmarks';
+    }
+  };
+
+  const syncBookmarkAlignUI = () => {
+    const align = state.bookmarkAlign === 'left' ? 'left' : 'center';
+    $$('.seg[data-bookmark-align]').forEach((button) => {
+      button.classList.toggle('active', button.dataset.bookmarkAlign === align);
+    });
+  };
+
+  const setupBookmarks = () => {
+    $('#showBookmarks').addEventListener('change', async (event) => {
+      state.showBookmarks = event.target.checked;
+      if (!state.showBookmarks) {
+        state.addRecentBookmarks = false;
+        state.separateRecents = false;
+      }
+      await saveLight();
+      $('#addRecentBookmarks').checked = Boolean(state.addRecentBookmarks);
+      $('#separateRecents').checked = Boolean(state.separateRecents);
+      renderBookmarks();
+      await refreshRecentSites();
+    });
+
+    $('#addRecentBookmarks').addEventListener('change', async (event) => {
+      state.addRecentBookmarks = event.target.checked;
+      if (!state.addRecentBookmarks) state.separateRecents = false;
+      await saveLight();
+      $('#separateRecents').checked = Boolean(state.separateRecents);
+      renderBookmarks();
+      renderRecentSites(lastRecentSites);
+      await refreshRecentSites();
+    });
+
+    $('#separateRecents').addEventListener('change', async (event) => {
+      state.separateRecents = event.target.checked;
+      await saveLight();
+      renderBookmarks();
+      renderRecentSites(lastRecentSites);
+    });
+
+    $('#addBookmark').addEventListener('click', () => openBookmarkModal());
+
+    $('#clearHiddenRecent').addEventListener('click', async () => {
+      state.hiddenRecentSites = [];
+      await saveLight();
+      await refreshRecentSites();
+      toast('hidden recents cleared');
+    });
+
+    $$('.seg[data-bookmark-align]').forEach((button) => {
+      button.addEventListener('click', async () => {
+        state.bookmarkAlign = button.dataset.bookmarkAlign === 'left' ? 'left' : 'center';
+        await saveLight();
+        syncBookmarkAlignUI();
+        renderBookmarks();
+        renderRecentSites(lastRecentSites);
+      });
+    });
+
+    $('#bookmarkSave').addEventListener('click', saveBookmarkFromModal);
+    $('#bookmarkCancel').addEventListener('click', closeBookmarkModal);
+    $('#closeBookmarkModal').addEventListener('click', closeBookmarkModal);
+    $$('[data-close-bookmark-modal]').forEach((el) => {
+      el.addEventListener('click', closeBookmarkModal);
+    });
+    $('#bookmarkIconFile').addEventListener('change', (event) => {
+      const file = event.target.files?.[0];
+      const info = $('#bookmarkIconInfo');
+      if (info) {
+        info.textContent = file
+          ? `using uploaded icon: ${file.name}`
+          : 'leave the icon empty and we will grab the favicon for you.';
+      }
+    });
+    $('#bookmarkUseFavicon').addEventListener('change', (event) => {
+      const wrap = $('#bookmarkUploadWrap');
+      if (wrap) wrap.style.opacity = event.target.checked ? '1' : '0.65';
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && $('#bookmarkModal')?.classList.contains('show')) {
+        closeBookmarkModal();
+      }
+      if (event.key === 'Enter' && document.activeElement && document.activeElement.closest('#bookmarkModal')) {
+        event.preventDefault();
+        saveBookmarkFromModal();
+      }
+    });
+    renderBookmarks();
+    renderBookmarkSettings();
+    syncBookmarkAlignUI();
+  };
+
   const setupSearch = () => {
     fillEngineSelects();
     renderEngineList();
@@ -1031,7 +1702,13 @@
       $('#engine').value = state.engine;
     }
     $('#clock24').checked = Boolean(state.clock24);
+    $('#showBookmarks').checked = Boolean(state.showBookmarks);
+    $('#addRecentBookmarks').checked = Boolean(state.addRecentBookmarks);
+    $('#separateRecents').checked = Boolean(state.separateRecents);
+    syncBookmarkAlignUI();
     $('#uploadInfo').textContent = state.uploadedName ? `using: ${state.uploadedName}` : 'no file yet';
+    renderBookmarks();
+    renderBookmarkSettings();
   };
 
   const openSettings = () => {
@@ -1040,6 +1717,7 @@
     showOverlay();
     showSettingsTab(settingsTab);
     updatePoolInfo();
+    refreshRecentSites();
   };
 
   const closeSettings = () => {
@@ -1064,6 +1742,7 @@
 
   const toast = (message) => {
     const el = $('#toast');
+    clearTimeout(toastActionTimer);
     el.textContent = message;
     el.hidden = false;
     el.classList.add('show');
@@ -1074,6 +1753,37 @@
         el.hidden = true;
       }, 300);
     }, 3200);
+  };
+
+  const toastAction = (message, label, action, duration = 6000) => {
+    const el = $('#toast');
+    clearTimeout(toastTimer);
+    clearTimeout(toastActionTimer);
+    el.textContent = '';
+    const text = document.createElement('span');
+    text.textContent = message;
+    const button = document.createElement('button');
+    button.className = 'toast-action';
+    button.type = 'button';
+    button.textContent = label;
+    button.addEventListener('click', async () => {
+      clearTimeout(toastTimer);
+      clearTimeout(toastActionTimer);
+      await action();
+      el.classList.remove('show');
+      setTimeout(() => {
+        el.hidden = true;
+      }, 300);
+    });
+    el.append(text, button);
+    el.hidden = false;
+    el.classList.add('show');
+    toastActionTimer = setTimeout(() => {
+      el.classList.remove('show');
+      setTimeout(() => {
+        el.hidden = true;
+      }, 300);
+    }, duration);
   };
 
   const setupShuffle = () => {
@@ -1923,10 +2633,14 @@
     window.MEW_LOW_END = quality === 'low';
     window.MEW_MID_END = quality === 'normal';
     startSeasonalDoodles();
+    if (!Array.isArray(state.bookmarks)) state.bookmarks = [];
+    await loadFaviconCache();
     setupSearch();
     setupSettings();
+    setupBookmarks();
     setupShortcuts();
     setupShuffle();
+    await refreshRecentSites();
     renderClockTick();
     setInterval(renderClockTick, 1000);
     populateDoodlePick();

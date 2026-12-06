@@ -42,9 +42,48 @@
     </form>
 
     <div id="attr" class="attr" hidden></div>
+
+    <section id="bookmarks" class="bookmarks" aria-label="bookmarks" hidden>
+      <div class="bookmark-head">
+        <span class="bookmark-title">[ bookmarks ]</span>
+        <button id="addBookmark" class="bookmark-add" type="button" title="add bookmark">+</button>
+      </div>
+      <div id="bookmarkList" class="bookmark-list"></div>
+      <div id="recentSites" class="recent-sites" aria-label="recent sites" hidden>
+        <div class="recent-head">
+          <span class="recent-title">[ recent ]</span>
+        </div>
+        <div id="recentList" class="recent-list"></div>
+      </div>
+    </section>
   </main>
 
   <div id="overlay" class="overlay" hidden></div>
+
+  <div id="bookmarkModal" class="modal" hidden>
+    <div class="modal-backdrop" data-close-bookmark-modal></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="add bookmark">
+      <header>
+        <h2 id="bookmarkModalTitle">add bookmark</h2>
+        <button id="closeBookmarkModal" class="icon-btn small" aria-label="close">✕</button>
+      </header>
+      <label>name
+        <input id="bookmarkName" type="text" placeholder="Favorite site!!" autocomplete="off" spellcheck="false">
+      </label>
+      <label>site
+        <input id="bookmarkUrl" type="url" placeholder="https://ehis.gay" autocomplete="off" spellcheck="false">
+      </label>
+      <label class="check"><input id="bookmarkUseFavicon" type="checkbox" checked> use the website's favicon</label>
+      <label id="bookmarkUploadWrap">or upload an icon
+        <input id="bookmarkIconFile" type="file" accept="image/*">
+      </label>
+      <p id="bookmarkIconInfo" class="hint">leave the icon empty and we will grab the favicon for you.</p>
+      <div class="modal-actions">
+        <button id="bookmarkCancel" class="btn ghost" type="button">cancel</button>
+        <button id="bookmarkSave" class="btn" type="button">add</button>
+      </div>
+    </div>
+  </div>
 
   <aside id="settings" class="settings" aria-hidden="true" aria-label="settings">
     <header>
@@ -156,6 +195,9 @@
 :root { --dim: 0.55; }</pre>
             <p><code>variables:</code> --text, --text-dim, --text-muted, --bg, --bg-alt, --border, --border-hi, --pink, --pink-mid, --blue, --mint, --purple, --yellow, --cream, --font-syne, --font-mono, --radius, --radius-sm, --scrim-rgb, --date-color, --date-accent, --date-chip-rgb</p>
             <p><code>classes:</code> .topbar .brand .navlink .shell .hero .clock-block .clock .date .search .engine .engine-display .q .go .attr .settings .settings-tab .settings-pane .panel-treatment .seg .btn .hint .toast</p>
+            <p><code>bookmarks:</code> .bookmarks .bookmark-head .bookmark-title .bookmark-list .bookmark-item .bookmark-icon .bookmark-name .bookmark-edit .bookmark-remove .bookmark-add .recent-sites .recent-head .recent-title .recent-list .recent-item .recent-name .recent-bookmark .recent-badge</p>
+            <p><code>modal:</code> .modal .modal-backdrop .modal-card .modal-actions .toast-action</p>
+            <p>bookmark alignment is exposed as <code>#bookmarks[data-align="center"]</code> or <code>#bookmarks[data-align="left"]</code>; separate recents adds <code>.separate-recents</code> to <code>#bookmarks</code>.</p>
             <p>search position is exposed as <code>html[data-search-pos="center"]</code> or <code>html[data-search-pos="non-center"]</code>; clock position as <code>html[data-clock-pos="center"]</code> or <code>html[data-clock-pos="non-center"]</code>; box position as <code>html[data-hero-pos="center"]</code> or <code>html[data-hero-pos="non-center"]</code>.</p>
           </details>
         </div>
@@ -198,6 +240,28 @@
         </div>
 
         <label class="check"><input id="clock24" type="checkbox"> use 24 hour format</label>
+      </section>
+
+      <section>
+        <h3>bookmarks</h3>
+        <label class="check"><input id="showBookmarks" type="checkbox"> show bookmarks</label>
+        <label class="check"><input id="addRecentBookmarks" type="checkbox"> add bookmarks from any recent site</label>
+        <label class="check"><input id="separateRecents" type="checkbox"> separate recents</label>
+        <p id="recentBookmarksHint" class="hint">pull the sites you visit the most so it shows as bookmarks</p>
+        <button id="clearHiddenRecent" class="btn ghost" type="button">reset hidden recent sites</button>
+      </section>
+
+      <section>
+        <h3>bookmark alignment</h3>
+        <div class="segmented" role="tablist" aria-label="bookmark alignment">
+          <button type="button" class="seg" data-bookmark-align="center">center</button>
+          <button type="button" class="seg" data-bookmark-align="left">left</button>
+        </div>
+      </section>
+
+      <section>
+        <h3>your bookmarks</h3>
+        <div id="bookmarkSettingsList" class="bookmark-settings-list"></div>
       </section>
 
       <section>
