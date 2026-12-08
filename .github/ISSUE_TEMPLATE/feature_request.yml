@@ -1,0 +1,33 @@
+name: Feature request
+description: An idea for something Eh's New Tab could do
+title: "[feature] "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        not every idea fits "simple, and nothing else" but tell us anyway, we love a wishlist
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+      description: Describe the feature as clearly as you can
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why / what problem does it solve?
+      description: What's the use case or annoyance behind it?
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered (optional)
+      description: Other extensions that do it, workarounds, CSS, etc
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues first.
+          required: true
