@@ -34,6 +34,7 @@ jobs:
             --exclude='changelogs.toml' \
             --exclude='amo-metadata.json' \
             --exclude='.gitignore' \
+            --exclude='README.md' \
             ./ dist/firefox/
           printf 'globalThis.EH_BROWSER_SEARCH = false;\n' > dist/firefox/js/build-config.js
           if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
@@ -145,6 +146,7 @@ jobs:
               --exclude='changelogs.toml' \
               --exclude='amo-metadata.json' \
               --exclude='.gitignore' \
+              --exclude='README.md' \
               ./ "$target/"
             cp manifest_chrome.json "$target/manifest.json"
             if [[ "$variant" == "forced" ]]; then
