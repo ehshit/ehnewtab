@@ -16,6 +16,7 @@ permissions:
 env:
   SLUG: ehs-new-tab
   AMO_SLUG: ehnewtab
+  GH_REPO: ${{ github.repository }}
 
 jobs:
   grab:
@@ -49,8 +50,8 @@ jobs:
         run: |
           set -euo pipefail
           OUT="${SLUG}-firefox-${VERSION}.xpi"
-          if ! gh release view "$TAG" > /dev/null 2>&1; then
-            echo "::error::no GitHub release found for ${TAG}"
+          if ! ERR=$(gh release view "$TAG" 2>&1 >/dev/null); then
+            echo "::error::could not read release ${TAG}: ${ERR}"
             exit 1
           fi
           gh release upload "$TAG" "$OUT" --clobber
