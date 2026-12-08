@@ -60,6 +60,27 @@
 
   <div id="overlay" class="overlay" hidden></div>
 
+  <div id="shortcutsModal" class="modal" hidden>
+    <div class="modal-backdrop" data-close-shortcuts-modal></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="keyboard shortcuts">
+      <header>
+        <h2>keyboard shortcuts</h2>
+        <button id="closeShortcutsModal" class="icon-btn small" aria-label="close">✕</button>
+      </header>
+      <p class="hint">since you just hid the top bar, here are the keys to get back</p>
+      <ul class="shortcut-list">
+        <li><kbd>f</kbd><span>fetch wallpapers</span></li>
+        <li><kbd>s</kbd><span>shuffle wallpaper</span></li>
+        <li><kbd>,</kbd><span>open settings</span></li>
+        <li><kbd>/</kbd><span>focus search</span></li>
+        <li><kbd>?</kbd><span>show these shortcuts</span></li>
+      </ul>
+      <div class="modal-actions">
+        <button id="shortcutsOk" class="btn" type="button">got it</button>
+      </div>
+    </div>
+  </div>
+
   <div id="bookmarkModal" class="modal" hidden>
     <div class="modal-backdrop" data-close-bookmark-modal></div>
     <div class="modal-card" role="dialog" aria-modal="true" aria-label="add bookmark">
@@ -240,6 +261,12 @@
         </div>
 
         <label class="check"><input id="clock24" type="checkbox"> use 24 hour format</label>
+      </section>
+
+      <section>
+        <h3>top bar</h3>
+        <label class="check"><input id="hideTopbar" type="checkbox"> hide the top bar</label>
+        <p class="hint">hiding it? press <code>?</code> anytime to see the shortcut keys in case you forget!</p>
       </section>
 
       <section>

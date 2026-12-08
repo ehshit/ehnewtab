@@ -75,6 +75,8 @@
     clockPos: 'non-center',
     heroPos: 'non-center',
     customCss: '',
+    hideTopbar: false,
+    shortcutsShown: false,
   };
 
   const LIGHT_KEYS = [
@@ -110,6 +112,8 @@
     'clockPos',
     'heroPos',
     'customCss',
+    'hideTopbar',
+    'shortcutsShown',
   ];
 
   const POOL_TTL = 6 * 60 * 60 * 1000;
@@ -392,6 +396,7 @@
     document.documentElement.dataset.searchPos = state.searchPos === 'non-center' ? 'non-center' : 'center';
     document.documentElement.dataset.clockPos = state.clockPos === 'center' ? 'center' : 'non-center';
     document.documentElement.dataset.heroPos = state.heroPos === 'center' ? 'center' : 'non-center';
+    document.documentElement.classList.toggle('hide-topbar', Boolean(state.hideTopbar));
     applyCustomCss();
     const wrap = $('#customWrap');
     if (wrap) wrap.classList.toggle('show', theme === 'custom');
@@ -966,6 +971,22 @@
   const closeBookmarkModal = () => {
     const modal = $('#bookmarkModal');
     if (!modal) return;
+    modal.classList.remove('show');
+    setTimeout(() => {
+      modal.hidden = true;
+    }, 180);
+  };
+
+  const openShortcutsModal = () => {
+    const modal = $('#shortcutsModal');
+    if (!modal) return;
+    modal.hidden = false;
+    requestAnimationFrame(() => modal.classList.add('show'));
+  };
+
+  const closeShortcutsModal = () => {
+    const modal = $('#shortcutsModal');
+    if (!modal || modal.hidden) return;
     modal.classList.remove('show');
     setTimeout(() => {
       modal.hidden = true;
@@ -1589,6 +1610,16 @@
       renderClockTick();
     });
 
+    $('#hideTopbar').addEventListener('change', (event) => {
+      state.hideTopbar = event.target.checked;
+      document.documentElement.classList.toggle('hide-topbar', state.hideTopbar);
+      saveLight();
+    });
+
+    $('#closeShortcutsModal')?.addEventListener('click', closeShortcutsModal);
+    $('#shortcutsOk')?.addEventListener('click', closeShortcutsModal);
+    $$('[data-close-shortcuts-modal]').forEach((el) => el.addEventListener('click', closeShortcutsModal));
+
     $('#dim').addEventListener('input', (event) => {
       state.dim = Number(event.target.value);
       $('#dimVal').textContent = `${state.dim}%`;
@@ -1702,6 +1733,7 @@
       $('#engine').value = state.engine;
     }
     $('#clock24').checked = Boolean(state.clock24);
+    $('#hideTopbar').checked = Boolean(state.hideTopbar);
     $('#showBookmarks').checked = Boolean(state.showBookmarks);
     $('#addRecentBookmarks').checked = Boolean(state.addRecentBookmarks);
     $('#separateRecents').checked = Boolean(state.separateRecents);
@@ -1721,9 +1753,15 @@
   };
 
   const closeSettings = () => {
+    const wasOpen = $('#settings').classList.contains('open');
     $('#settings').classList.remove('open');
     $('#settings').setAttribute('aria-hidden', 'true');
     hideOverlay();
+    if (wasOpen && state.hideTopbar && !state.shortcutsShown) {
+      state.shortcutsShown = true;
+      saveLight();
+      openShortcutsModal();
+    }
   };
 
   const showOverlay = () => {
@@ -1801,16 +1839,45 @@
 
   const setupShortcuts = () => {
     document.addEventListener('keydown', (event) => {
-      const tag = document.activeElement && document.activeElement.tagName;
+      const el = document.activeElement;
+      const tag = el && el.tagName;
       const typing = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT';
       if (event.key === 'Escape') {
+        closeShortcutsModal();
         closeSettings();
-        if (typing && document.activeElement) document.activeElement.blur();
+        if (typing && el) el.blur();
         return;
       }
-      if (event.key === '/' && !typing) {
+      if (typing) return;
+      const plain = !event.ctrlKey && !event.metaKey && !event.altKey;
+      if (event.key === '/') {
         event.preventDefault();
         $('#q').focus();
+        return;
+      }
+      if (event.key === '?') {
+        event.preventDefault();
+        openShortcutsModal();
+        return;
+      }
+      if (!plain) return;
+      const busy = $('#settings').classList.contains('open')
+        || !$('#bookmarkModal').hidden
+        || !$('#shortcutsModal').hidden;
+      if (event.key === ',') {
+        event.preventDefault();
+        if (!busy) openSettings();
+        return;
+      }
+      if (busy) return;
+      if (event.key === 'f' || event.key === 'F') {
+        event.preventDefault();
+        $('#fetchWallpapers')?.click();
+        return;
+      }
+      if (event.key === 's' || event.key === 'S') {
+        event.preventDefault();
+        $('#shuffle')?.click();
       }
     });
   };
