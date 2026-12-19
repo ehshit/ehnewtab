@@ -1,0 +1,124 @@
+{
+  "type": "object",
+  "properties": {
+    "FilterOutSuggestiveContent": {
+      "title": "Filter out suggestive content",
+      "description": "Locks the Safebooru suggestive-content filter on or off.",
+      "type": "boolean"
+    },
+    "IncludeNSFW": {
+      "title": "Include NSFW",
+      "description": "Locks the Reddit include-NSFW setting.",
+      "type": "boolean"
+    },
+    "WallpaperSource": {
+      "title": "Wallpaper source",
+      "description": "Locks the background wallpaper source.",
+      "type": "string",
+      "enum": ["safebooru", "reddit", "url", "upload"]
+    },
+    "SafebooruTags": {
+      "title": "Safebooru tags",
+      "description": "Locks the Safebooru tag query.",
+      "type": "string"
+    },
+    "DoodlesEnabled": {
+      "title": "Doodles enabled",
+      "description": "Locks the seasonal doodle toggle.",
+      "type": "boolean"
+    },
+    "DoodleQuality": {
+      "title": "Doodle quality",
+      "description": "Locks the doodle performance level.",
+      "type": "string",
+      "enum": ["low", "normal", "full"]
+    },
+    "ColorMode": {
+      "title": "Color mode",
+      "description": "Locks the dark or light color mode.",
+      "type": "string",
+      "enum": ["dark", "light"]
+    },
+    "FollowSystemTheme": {
+      "title": "Follow system theme",
+      "description": "Locks following the operating system color scheme.",
+      "type": "boolean"
+    },
+    "AutoTimeTheme": {
+      "title": "Auto time theme",
+      "description": "Locks automatic dark to light switching by time of day.",
+      "type": "boolean"
+    },
+    "Clock24": {
+      "title": "24-hour clock",
+      "description": "Locks the 24-hour clock format.",
+      "type": "boolean"
+    },
+    "ClockSeconds": {
+      "title": "Show clock seconds",
+      "description": "Locks the seconds display on the clock.",
+      "type": "boolean"
+    },
+    "HideTopbar": {
+      "title": "Hide top bar",
+      "description": "Locks the hidden top bar setting.",
+      "type": "boolean"
+    },
+    "SkipOnboarding": {
+      "title": "Skip onboarding",
+      "description": "Marks first-use onboarding as already done.",
+      "type": "boolean"
+    },
+    "BookmarksEnabled": {
+      "title": "Bookmarks enabled",
+      "description": "Locks whether bookmarks are shown.",
+      "type": "boolean"
+    },
+    "BookmarksList": {
+      "title": "Managed bookmarks",
+      "description": "Bookmarks supplied by the organization.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": { "type": "string" },
+          "title": { "type": "string" },
+          "name": { "type": "string" },
+          "url": { "type": "string" },
+          "icon": { "type": "string" }
+        }
+      }
+    },
+    "AllowEditingBookmarkList": {
+      "title": "Allow editing managed bookmarks",
+      "description": "When this is unset or true they can edit those bookmarks or delete them, false is the opposite of that.",
+      "type": "boolean"
+    },
+    "AllowImportExport": {
+      "title": "Allow import and export",
+      "description": "Allow importing or exporting settings as follows (0 = none, 1 = import, 2 = export and 3 = both).",
+      "type": "integer",
+      "enum": [0, 1, 2, 3]
+    },
+    "CanDeleteSettings": {
+      "title": "Can delete settings",
+      "description": "When true or unset, they can wipe their settings, false is the opposite of that.",
+      "type": "boolean"
+    },
+    "AllowCustomRedditAppId": {
+      "title": "Allow custom Reddit app ID",
+      "description": "When true or unset, a custom Reddit app ID can be used, false is the opposite of that",
+      "type": "boolean"
+    },
+    "AllowCustomRedlibInstances": {
+      "title": "Allow custom Redlib instances",
+      "description": "When true or unset, custom Redlib instances can be used, false is the opposite of that",
+      "type": "boolean"
+    },
+    "OrgName": {
+      "title": "Organization name",
+      "description": "Optional organization display name knowing who manages those settings.",
+      "type": "string"
+    }
+  }
+}

@@ -53,7 +53,7 @@
         appearance: none;
         border: 0;
         background: none;
-        color: #9aa0a6;
+        color: var(--text-dim, #9aa0a6);
         font-family: monospace;
         font-size: 0.78rem;
         line-height: 1;
@@ -61,7 +61,7 @@
         cursor: pointer;
       }
       #${ID} .tg-country:hover {
-        color: #c7ccd1;
+        color: var(--text, #c7ccd1);
       }
       #${ID} .tg-country:focus-visible {
         outline: 2px solid #ffb86b;

@@ -2,7 +2,7 @@
 <html lang="en" data-theme="eh">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>New Tab</title>
   <link rel="stylesheet" href="css/style.css">
@@ -21,6 +21,17 @@
       </nav>
     </div>
   </header>
+
+  <div id="touchDock" class="touch-dock">
+    <div id="touchActions" class="touch-actions" role="group" aria-label="quick actions" aria-hidden="true">
+      <button id="touchSearch" class="touch-action" type="button">[ search ]</button>
+      <button id="touchFetch" class="touch-action" type="button">[ fetch ]</button>
+      <button id="touchShuffle" class="touch-action" type="button">[ shuffle ]</button>
+      <button id="touchShortcuts" class="touch-action" type="button">[ gestures ]</button>
+      <button id="touchSettings" class="touch-action" type="button">[ settings ]</button>
+    </div>
+    <button id="touchMenu" class="touch-menu" type="button" aria-label="quick actions" aria-expanded="false">[ menu ]</button>
+  </div>
 
   <main class="shell">
     <section class="hero">
@@ -49,6 +60,12 @@
         <button id="addBookmark" class="bookmark-add" type="button" title="add bookmark">+</button>
       </div>
       <div id="bookmarkList" class="bookmark-list"></div>
+      <div id="orgSites" class="recent-sites org-sites" aria-label="organization bookmarks" hidden>
+        <div class="recent-head">
+          <span class="recent-title">[ organization ]</span>
+        </div>
+        <div id="orgList" class="recent-list"></div>
+      </div>
       <div id="recentSites" class="recent-sites" aria-label="recent sites" hidden>
         <div class="recent-head">
           <span class="recent-title">[ recent ]</span>
@@ -64,21 +81,130 @@
     <div class="modal-backdrop" data-close-shortcuts-modal></div>
     <div class="modal-card" role="dialog" aria-modal="true" aria-label="keyboard shortcuts">
       <header>
-        <h2>keyboard shortcuts</h2>
+        <h2 id="shortcutTitle">keyboard shortcuts</h2>
         <button id="closeShortcutsModal" class="icon-btn small" aria-label="close">✕</button>
       </header>
-      <p class="hint">since you just hid the top bar, here are the keys to get back</p>
-      <ul class="shortcut-list">
-        <li><kbd>f</kbd><span>fetch wallpapers</span></li>
-        <li><kbd>s</kbd><span>shuffle wallpaper</span></li>
-        <li><kbd>,</kbd><span>open settings</span></li>
-        <li><kbd>/</kbd><span>focus search</span></li>
-        <li><kbd>?</kbd><span>show these shortcuts</span></li>
-      </ul>
+      <p id="shortcutHint" class="hint">since you just hid the top bar, here are the keys to get back</p>
+      <ul id="shortcutList" class="shortcut-list"></ul>
       <div class="modal-actions">
         <button id="shortcutsOk" class="btn" type="button">got it</button>
       </div>
     </div>
+  </div>
+
+  <div id="onboardingModal" class="modal onboarding-modal" hidden>
+    <div class="modal-backdrop"></div>
+    <div id="onboardingSpotlight" class="onboarding-spotlight" aria-hidden="true" hidden></div>
+    <div class="modal-card onboarding-card" role="dialog" aria-modal="true" aria-label="onboarding">
+      <div id="onboardingProgress" class="onboarding-progress"></div>
+      <h2 id="onboardingTitle">Feel like at home</h2>
+      <p id="onboardingBody" class="onboarding-body"></p>
+      <div id="onboardingExtras" class="onboarding-extras"></div>
+      <div class="modal-actions">
+        <button id="onboardingSkip" class="btn ghost" type="button">skip</button>
+        <button id="onboardingBack" class="btn ghost" type="button" hidden>back</button>
+        <button id="onboardingNext" class="btn" type="button">next</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="resetModal" class="modal" hidden>
+    <div class="modal-backdrop" data-close-reset-modal></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="delete settings">
+      <h2>Delete settings??</h2>
+      <p class="onboarding-body">Do you want to delete your settings? if you do it, your configuration will be going to somewhere, and assumbily can't come back (forever!!!!)</p>
+      <label class="check"><input id="backupBeforeReset" type="checkbox"> Backup the setings first</label>
+      <div class="modal-actions">
+        <button id="resetCancel" class="btn ghost" type="button">cancel</button>
+        <button id="resetConfirm" class="btn danger" type="button">delete settings</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="managedModal" class="modal" hidden>
+    <div class="modal-backdrop" data-close-managed-modal></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="managed setting">
+      <header>
+        <h2 id="managedModalTitle">Managed by your organization</h2>
+        <button id="closeManagedModal" class="icon-btn small" aria-label="close">✕</button>
+      </header>
+      <p id="managedModalBody" class="onboarding-body">This setting is managed by your organization, so it cannot be changed here</p>
+      <div class="modal-actions">
+        <button id="managedModalOk" class="btn" type="button">ok</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="creditsModal" class="modal" hidden>
+    <div class="modal-backdrop" data-close-credits-modal></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="credits">
+      <header>
+        <h2>credits</h2>
+        <button id="closeCreditsModal" class="icon-btn small" aria-label="close">✕</button>
+      </header>
+      <p class="hint">third-party bits used with love (and no money):</p>
+      <ul class="credits-list">
+        <li><a href="https://github.com/hcodes/snowflakes/" target="_blank" rel="noopener">Snowflakes</a> by Denis Seleznev (licensed under MIT)</li>
+        <li>Animated Christmas tree by jean_victor_balin, and reworked by <a href="http://www.jaynick.com" target="_blank" rel="noopener">Jay Nick</a> (licensed under public domain)</li>
+        <li>Nintendo music from <a href="https://www.mariowiki.com/New_Super_Mario_Bros._Wii" target="_blank" rel="noopener">New Super Mario Bros. Wii</a>, <a href="https://miiwiki.org/wiki/Miitomo" target="_blank" rel="noopener">Miitomo</a>, and <a href="https://miiwiki.org/wiki/Tomodachi_Life" target="_blank" rel="noopener">Tomodachi Life</a> (used in the Christmas doodle)</li>
+        <li><a href="https://www.youtube.com/shorts/_dqYPuC4g7s" target="_blank" rel="noopener">Happy New Year Sound Effect</a> by Sound Effect Database (used in the Christmas doodle)</li>
+        <li>Blåhaj by <a href="https://www.ikea.com/" target="_blank" rel="noopener">IKEA</a></li>
+        <li>Windows 98 shutdown sound by <a href="https://en.wikipedia.org/wiki/Stan_LePard" target="_blank" rel="noopener">Stan LePard</a> / Microsoft, via the <a href="https://archive.org/details/Microsoft_Windows-98-System-Sounds" target="_blank" rel="noopener">archived Windows 98 system sounds</a> (used in the Blåhaj doodle)</li>
+        <li><a href="https://undertale.com/" target="_blank" rel="noopener">Undertale</a> / <a href="https://deltarune.com/" target="_blank" rel="noopener">Deltarune</a> art, music and sounds by Toby Fox</li>
+        <li><a href="https://www.reddit.com/" target="_blank" rel="noopener">Reddit</a>, <a href="https://safebooru.org/" target="_blank" rel="noopener">Safebooru</a>, and <a href="https://github.com/redlib-org/redlib" target="_blank" rel="noopener">Redlib</a> instances for wallpaper sources</li>
+        <li><a href="https://fonts.google.com/icons" target="_blank" rel="noopener">Material Symbols</a> for the tiny icons</li>
+      </ul>
+      <p class="hint credits-disclaimer">for the DMCA lawyers/automations: hi! third-party material here is used only for personal, non-commercial and referential purposes, which is a transformative, non-commercial use under the fair use doctrine, <a href="https://uscode.house.gov/us/usc/119-124/t17/s107" target="_blank" rel="noopener">17 U.S.C. § 107</a> (non-commercial purpose, published works referenced rather than reproduced wholesale, and no effect on the market for the original), eh is based in the EU, so EU/local copyright exceptions apply to the use first, like <a href="https://eur-lex.europa.eu/eli/dir/2001/29/oj/eng" target="_blank" rel="noopener">InfoSoc Directive Art. 5</a> quotation/review, parody/pastiche, teaching/private study etc where implemented, US fair use is a US test and DMCA notices are a separate US notice-and-takedown system, because copyright law is territorial and US platforms/hosts may act on notices even when the uploader is in the EU, valid takedown notices under the DMCA, <a href="https://uscode.house.gov/us/usc/119-124/t17/s512" target="_blank" rel="noopener">17 U.S.C. § 512</a>, will be honored promptly. all rights remain with their respective owners.</p>
+      <p class="hint">source: <a href="https://github.com/ehshit/ehnewtab/" target="_blank" rel="noopener">github.com/ehshit/ehnewtab</a></p>
+      <div class="modal-actions">
+        <button id="openDeltaruneCredits" class="btn ghost" type="button">bored</button>
+        <button id="creditsOk" class="btn" type="button">ok</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="deltaruneCreditsModal" class="modal" hidden>
+    <div class="modal-backdrop" data-close-deltarune-credits-modal></div>
+    <div class="modal-card" role="dialog" aria-modal="true" aria-label="Bored? here's fun">
+      <header>
+        <h2>Bored? here's fun</h2>
+        <button id="closeDeltaruneCredits" class="icon-btn small" aria-label="close">✕</button>
+      </header>
+      <p class="onboarding-body">These are the exact characters/music/art from Deltarune/Undertale and Nintendo music used</p>
+      <ul class="credits-list wiki-list">
+        <li><a href="https://deltarune.wiki/w/Lancer" target="_blank" rel="noopener">Lancer</a> from Deltarune Chapter 1 (used in the Lancer doodle)</li>
+        <li><a href="https://deltarune.wiki/w/Queen" target="_blank" rel="noopener">Queen</a> from Deltarune Chapter 2 (used in the Queen doodle)</li>
+        <li><a href="https://deltarune.wiki/w/Jackenstein" target="_blank" rel="noopener">Jackenstein</a> from Deltarune Chapter 4 (used in the Halloween doodle)</li>
+        <li><a href="https://deltarune.wiki/w/File:Jackenstein_battle_dancing_jack-o'-lantern.gif" target="_blank" rel="noopener">Dancing jack-o'-lantern</a> from Deltarune Chapter 4 (used in the Halloween doodle)</li>
+        <li><a href="https://deltarune.wiki/w/A_DARK_ZONE" target="_blank" rel="noopener">A DARK ZONE</a> from Deltarune Chapter 4 (used in the Halloween doodle)</li>
+        <li><a href="https://deltarune.wiki/w/ATRIUM" target="_blank" rel="noopener">ATRIUM</a> from Deltarune Chapter 4 (used in the Nov 1 doodle)</li>
+        <li><a href="https://deltarune.wiki/w/Running_gag#Explosion" target="_blank" rel="noopener">Explosion</a> from the Deltarune running gag (used in the Valentine, Halloween, and Thanksgiving doodles)</li>
+        <li><a href="https://undertale.wiki/w/Annoying_Dog" target="_blank" rel="noopener">Annoying Dog</a> from Undertale's summer Settings menu (used in the summer doodle)</li>
+        <li><a href="https://undertale.wiki/w/Uwa!!_So_HEATS!!%E2%99%AB" target="_blank" rel="noopener">Uwa!! So HEATS!!♫</a> from Undertale's summer Settings menu (used in the summer doodle)</li>
+      </ul>
+      <h3 class="bored-section-title">New Super Mario Bros. Wii</h3>
+      <ul class="credits-list wiki-list">
+        <li><a href="https://www.mariowiki.com/World_3_(New_Super_Mario_Bros._Wii)" target="_blank" rel="noopener">World 3 Map</a> (used in the Christmas doodle)</li>
+      </ul>
+      <h3 class="bored-section-title">Miitomo</h3>
+      <ul class="credits-list wiki-list">
+        <li><a href="https://miiwiki.org/wiki/List_of_Miitomo_media" target="_blank" rel="noopener">Christmas shop theme</a> (used in the Christmas doodle)</li>
+      </ul>
+      <h3 class="bored-section-title">Tomodachi Life</h3>
+      <ul class="credits-list wiki-list">
+        <li><a href="https://miiwiki.org/wiki/File:TL_Holiday_Season.mp3" target="_blank" rel="noopener">Map (Christmas) / Holiday Season</a> (used in the Christmas doodle)</li>
+      </ul>
+      <div class="modal-actions">
+        <button id="deltaruneCreditsOk" class="btn" type="button">ok</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="rebootOverlay" class="reboot-overlay" hidden>
+    <h2>Bye bye!</h2>
+    <p>I guess we will see you in another time, hopefully, probably</p>
+    <p>This tab will reboot in <span id="rebootCountdown">10</span> <span id="rebootUnit">seconds</span>, otherwise you do it now or open a new one</p>
+    <button id="rebootNow" class="btn" type="button">refresh</button>
   </div>
 
   <div id="bookmarkModal" class="modal" hidden>
@@ -174,6 +300,8 @@
             <input id="safebooruTags" type="text" value="sort:score:desc" autocomplete="off" spellcheck="false">
           </label>
           <p class="hint">space separated, try <code>landscape</code>, <code>sentry</code> or <code>sort:score:desc</code>!</p>
+          <label class="check"><input id="filterSuggestive" type="checkbox" checked> Filter out suggestive content</label>
+          <p class="hint">adds strict safe tags and blocks suggestive/gore results from safebooru wallpapers</p>
         </div>
 
         <div id="panel-url" class="panel-treatment">
@@ -198,6 +326,12 @@
 
       <section>
         <h3>theme</h3>
+        <div class="segmented" role="tablist" aria-label="color mode">
+          <button type="button" class="seg" data-mode-choice="dark">dark</button>
+          <button type="button" class="seg" data-mode-choice="light">light</button>
+        </div>
+        <label class="check"><input id="followSystemTheme" type="checkbox"> Follow system's theme</label>
+        <label class="check"><input id="autoTimeTheme" type="checkbox"> Change from dark to light depending on the time</label>
         <div class="segmented" role="tablist" aria-label="theme">
           <button type="button" class="seg" data-theme-choice="eh">ehis.gay</button>
           <button type="button" class="seg" data-theme-choice="material2">material 2</button>
@@ -209,15 +343,21 @@
           </label>
           <details class="help">
             <summary>how to write it</summary>
+            <p>If you want a pretty way to read these, go <a href="https://docs.ehis.gay/stuff/ehnewtab/custom-css/" target="_blank" rel="noopener">here</a>, otherwise read the below:</p>
             <p>anything that you write here will apply, any css is also saved as a backup, the root is <code>html[data-theme="custom"]</code>.</p>
             <pre>html[data-theme="custom"] .clock { color: var(--pink); }
 .hero { gap: 2rem; }
 .search { border-color: var(--pink-mid); }
 :root { --dim: 0.55; }</pre>
-            <p><code>variables:</code> --text, --text-dim, --text-muted, --bg, --bg-alt, --border, --border-hi, --pink, --pink-mid, --blue, --mint, --purple, --yellow, --cream, --font-syne, --font-mono, --radius, --radius-sm, --scrim-rgb, --date-color, --date-accent, --date-chip-rgb</p>
+            <p><code>font variables:</code> --font-syne, --font-mono, --font-body, --font-display</p>
+            <p><code>base variables:</code> --text, --text-dim, --text-muted, --bg, --bg-alt, --border, --border-hi, --dim, --blur</p>
+            <p><code>color variables:</code> --pink, --pink-mid, --blue, --blue-alt, --mint, --mint-dim, --purple, --yellow, --cream, --grey, --amber</p>
+            <p><code>surface variables:</code> --panel, --panel-strong, --shadow, --scrim-rgb</p>
+            <p><code>shape variables:</code> --radius, --radius-sm</p>
+            <p><code>date variables:</code> --date-color, --date-accent, --date-chip-rgb</p>
             <p><code>classes:</code> .topbar .brand .navlink .shell .hero .clock-block .clock .date .search .engine .engine-display .q .go .attr .settings .settings-tab .settings-pane .panel-treatment .seg .btn .hint .toast</p>
             <p><code>bookmarks:</code> .bookmarks .bookmark-head .bookmark-title .bookmark-list .bookmark-item .bookmark-icon .bookmark-name .bookmark-edit .bookmark-remove .bookmark-add .recent-sites .recent-head .recent-title .recent-list .recent-item .recent-name .recent-bookmark .recent-badge</p>
-            <p><code>modal:</code> .modal .modal-backdrop .modal-card .modal-actions .toast-action</p>
+            <p><code>modal:</code> .modal .modal-backdrop .modal-card .modal-actions .toast-action .help .help a .help a:hover</p>
             <p>bookmark alignment is exposed as <code>#bookmarks[data-align="center"]</code> or <code>#bookmarks[data-align="left"]</code>; separate recents adds <code>.separate-recents</code> to <code>#bookmarks</code>.</p>
             <p>search position is exposed as <code>html[data-search-pos="center"]</code> or <code>html[data-search-pos="non-center"]</code>; clock position as <code>html[data-clock-pos="center"]</code> or <code>html[data-clock-pos="non-center"]</code>; box position as <code>html[data-hero-pos="center"]</code> or <code>html[data-hero-pos="non-center"]</code>.</p>
           </details>
@@ -261,12 +401,17 @@
         </div>
 
         <label class="check"><input id="clock24" type="checkbox"> use 24 hour format</label>
+        <label class="check"><input id="clockSeconds" type="checkbox"> show seconds</label>
       </section>
 
       <section>
         <h3>top bar</h3>
         <label class="check"><input id="hideTopbar" type="checkbox"> hide the top bar</label>
-        <p class="hint">hiding it? press <code>?</code> anytime to see the shortcut keys in case you forget!</p>
+        <p id="topbarHint" class="hint">hiding it? press <code>?</code> anytime to see the shortcut keys in case you forget!</p>
+        <label class="check" id="quickGesturesWrap" hidden><input id="quickGestures" type="checkbox"> use quick gestures</label>
+        <p id="gestureHint" class="hint" hidden>swipe right on empty space to open the menu</p>
+        <label class="check" id="touchDockWrap" hidden><input id="showTouchDock" type="checkbox"> Menu Bar</label>
+        <p id="touchDockHint" class="hint" hidden>add a [ menu ] bar to access your stuff again</p>
       </section>
 
       <section>
@@ -274,6 +419,8 @@
         <label class="check"><input id="showBookmarks" type="checkbox"> show bookmarks</label>
         <label class="check"><input id="addRecentBookmarks" type="checkbox"> add bookmarks from any recent site</label>
         <label class="check"><input id="separateRecents" type="checkbox"> separate recents</label>
+        <label class="check" id="separateOrgBookmarksWrap" hidden><input id="separateOrgBookmarks" type="checkbox"> separate organization bookmarks</label>
+        <p id="orgBookmarksHint" class="hint" hidden>put organization bookmarks in their own row</p>
         <p id="recentBookmarksHint" class="hint">pull the sites you visit the most so it shows as bookmarks</p>
         <button id="clearHiddenRecent" class="btn ghost" type="button">reset hidden recent sites</button>
       </section>
@@ -293,12 +440,30 @@
 
       <section>
         <h3>backup</h3>
+        <label class="field-label" for="exportFormat">Export for:</label>
         <div class="fetch-row">
+          <select id="exportFormat" class="select">
+            <option value="eh">Eh's New Tab (full settings)</option>
+            <option value="bonjourr">Bonjourr (supported settings)</option>
+            <option value="tabliss">Tabliss (supported settings)</option>
+            <option value="webbrain">Mue / Webbrain settings</option>
+            <option value="newtablite">NewTab Lite links</option>
+            <option value="minimal">Minimal New Tab settings</option>
+            <option value="generic">Others (URLs + common settings)</option>
+          </select>
           <button id="exportSettings" class="btn" type="button">export settings</button>
+        </div>
+        <div class="fetch-row">
           <button id="importSettings" class="btn" type="button">import settings</button>
+          <button id="deleteSettings" class="btn danger" type="button">Delete settings</button>
         </div>
         <input id="importSettingsFile" type="file" accept="application/json,.json" hidden>
         <p class="hint">json only, your wallpapers are not stored (except for any URLs).</p>
+      </section>
+
+      <section>
+        <h3>about</h3>
+        <button id="openAbout" class="btn" type="button">about</button>
       </section>
     </div>
 
@@ -358,6 +523,20 @@
       </section>
     </div>
 
+    <div id="tab-about" class="settings-pane" role="tabpanel">
+      <section>
+        <h2>Eh's New Tab</h2>
+        <p class="about-version">Version <span id="aboutVersion"></span> per commit <a id="aboutCommit" href="https://github.com/ehshit/ehnewtab/commits/main" target="_blank" rel="noopener">(commit)</a></p>
+        <p><a id="aboutCommitMessage" class="hint" href="https://github.com/ehshit/ehnewtab/commits/main" target="_blank" rel="noopener"></a></p>
+        <p class="about-byline">by eh</p>
+        <p class="hint">and forever to be you</p>
+        <div class="fetch-row">
+          <button id="creditsButton" class="btn about-btn" type="button">credits</button>
+          <a class="btn about-btn" href="https://docs.ehis.gay/stuff/ehnewtab/browser-policies/" target="_blank" rel="noopener">Browser Policies</a>
+        </div>
+      </section>
+    </div>
+
     <footer>
       <span id="saveState" class="hint">saved</span>
     </footer>
@@ -366,6 +545,7 @@
   <div id="toast" class="toast" role="status" hidden></div>
 
   <script src="js/build-config.js"></script>
+  <script src="js/about-info.js"></script>
   <script src="js/doodles.js"></script>
   <script src="js/newtab.js"></script>
 </body>

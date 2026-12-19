@@ -5,6 +5,19 @@
   const $ = (selector) => document.querySelector(selector);
   const $$ = (selector) => Array.from(document.querySelectorAll(selector));
 
+  const activeAudio = new Set();
+  const NativeAudio = globalThis.Audio;
+  if (NativeAudio) {
+    const TrackedAudio = function (...args) {
+      const audio = new NativeAudio(...args);
+      activeAudio.add(audio);
+      audio.addEventListener('ended', () => activeAudio.delete(audio), { once: true });
+      return audio;
+    };
+    TrackedAudio.prototype = NativeAudio.prototype;
+    globalThis.Audio = TrackedAudio;
+  }
+
   const unlockAudio = () => {
     try {
       const silent = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQAAAAA=');
@@ -49,6 +62,7 @@
     sort: 'top',
     time: 'year',
     nsfw: false,
+    filterSuggestive: true,
     redditClientId: '',
     useRedlib: false,
     redlibUrl: '',
@@ -67,16 +81,26 @@
     addRecentBookmarks: false,
     bookmarkAlign: 'center',
     separateRecents: false,
+    separateOrgBookmarks: false,
     bookmarks: [],
     hiddenRecentSites: [],
     clock24: true,
+    clockSeconds: false,
     theme: 'eh',
+    mode: 'dark',
+    followSystemTheme: false,
+    autoTimeTheme: false,
     searchPos: 'center',
     clockPos: 'non-center',
     heroPos: 'non-center',
     customCss: '',
     hideTopbar: false,
     shortcutsShown: false,
+    quickGestures: true,
+    showTouchDock: true,
+    onboardingDone: false,
+    onboardingDoodleSeen: '',
+    onboardingManagedSeen: '',
   };
 
   const LIGHT_KEYS = [
@@ -86,6 +110,7 @@
     'sort',
     'time',
     'nsfw',
+    'filterSuggestive',
     'redditClientId',
     'useRedlib',
     'redlibUrl',
@@ -104,16 +129,35 @@
     'addRecentBookmarks',
     'bookmarkAlign',
     'separateRecents',
+    'separateOrgBookmarks',
     'bookmarks',
     'hiddenRecentSites',
     'clock24',
+    'clockSeconds',
     'theme',
+    'mode',
+    'followSystemTheme',
+    'autoTimeTheme',
     'searchPos',
     'clockPos',
     'heroPos',
     'customCss',
     'hideTopbar',
     'shortcutsShown',
+    'quickGestures',
+    'showTouchDock',
+    'onboardingDone',
+    'onboardingDoodleSeen',
+    'onboardingManagedSeen',
+  ];
+
+  const SAFE_BLOCK_TAGS = [
+    'blood', 'gore', 'guro', 'violence',
+    'nudity', 'nude', 'naked', 'explicit', 'questionable',
+    'sexual', 'sex', 'penis', 'vagina', 'cum', 'fetish',
+    'suggestive', 'lingerie', 'underwear', 'panties', 'bra',
+    'thong', 'bikini', 'swimsuit', 'cleavage', 'midriff',
+    'crop_top', 'breasts', 'thighhighs', 'thighs', 'ass', 'butt',
   ];
 
   const POOL_TTL = 6 * 60 * 60 * 1000;
@@ -127,18 +171,256 @@
   let bgToken = 0;
   let settingsTab = 'look';
 
+  const MANAGED_STATE_KEYS = {
+    FilterOutSuggestiveContent: 'filterSuggestive',
+    IncludeNSFW: 'nsfw',
+    WallpaperSource: 'source',
+    SafebooruTags: 'safebooruTags',
+    DoodlesEnabled: 'doodles',
+    DoodleQuality: 'doodleQuality',
+    ColorMode: 'mode',
+    FollowSystemTheme: 'followSystemTheme',
+    AutoTimeTheme: 'autoTimeTheme',
+    Clock24: 'clock24',
+    ClockSeconds: 'clockSeconds',
+    HideTopbar: 'hideTopbar',
+    SkipOnboarding: 'onboardingDone',
+    BookmarksEnabled: 'showBookmarks',
+  };
+  const MANAGED_POLICY_KEYS = new Set([
+    ...Object.keys(MANAGED_STATE_KEYS),
+    'BookmarksList',
+    'AllowEditingBookmarkList',
+    'AllowImportExport',
+    'CanDeleteSettings',
+    'AllowCustomRedditAppId',
+    'AllowCustomRedlibInstances',
+    'OrgName',
+  ]);
+
+  let managedState = {};
+  let managedOrgName = 'your organization';
+  let managedImportMask = 0;
+  let managedCanDelete = null;
+  let managedAllowBookmarkEdit = true;
+  let managedBookmarkIds = new Set();
+
+  const hasManagedPolicy = (key) => Object.prototype.hasOwnProperty.call(managedState, key);
+  const hasAnyManagedPolicy = () => Array.from(MANAGED_POLICY_KEYS).some((key) => key !== 'OrgName' && hasManagedPolicy(key));
+  const redditAppIdLocked = () => hasManagedPolicy('AllowCustomRedditAppId') && managedState.AllowCustomRedditAppId === false;
+  const redlibLocked = () => hasManagedPolicy('AllowCustomRedlibInstances') && managedState.AllowCustomRedlibInstances === false;
+  const managedImportDisabled = () => managedImportMask === 1 || managedImportMask === 3;
+  const managedExportDisabled = () => managedImportMask === 2 || managedImportMask === 3;
+  const managedOrgLabel = () => managedOrgName || 'your organization';
+  const managedTooltip = () => `Managed by ${managedOrgLabel()}`;
+  const managedNotice = () => `Some configurations from here to there are managed by ${managedOrgLabel()}, so stuff you might find configurable cannot be changed, sorry!`;
+  const MANAGED_POLICY_LABELS = {
+    FilterOutSuggestiveContent: 'Filter out suggestive content',
+    IncludeNSFW: 'Include NSFW',
+    WallpaperSource: 'Wallpaper source',
+    SafebooruTags: 'Safebooru tags',
+    DoodlesEnabled: 'Doodles enabled',
+    DoodleQuality: 'Doodle quality',
+    ColorMode: 'Color mode',
+    FollowSystemTheme: 'Follow system theme',
+    AutoTimeTheme: 'Change from dark to light depending on the time',
+    Clock24: 'use 24 hour format',
+    ClockSeconds: 'show seconds',
+    HideTopbar: 'Hide top bar',
+    SkipOnboarding: 'Skip onboarding',
+    BookmarksEnabled: 'Bookmarks enabled',
+    BookmarksList: 'Bookmarks list',
+    AllowEditingBookmarkList: 'Allow editing bookmarks',
+    AllowImportExport: 'Allow import/export',
+    CanDeleteSettings: 'Can delete settings',
+    AllowCustomRedditAppId: 'Allow custom Reddit app ID',
+    AllowCustomRedlibInstances: 'Allow custom Redlib instances',
+    OrgName: 'Organization name',
+  };
+
+  const snapshotManagedValues = () => {
+    const snapshot = {};
+    for (const [policy, key] of Object.entries(MANAGED_STATE_KEYS)) {
+      if (!hasManagedPolicy(policy)) continue;
+      if (policy === 'SkipOnboarding' && managedState[policy] !== true) continue;
+      snapshot[policy] = state[key];
+    }
+    if (hasManagedPolicy('BookmarksList')) snapshot.BookmarksList = JSON.stringify(state.bookmarks || []);
+    if (redditAppIdLocked()) snapshot.AllowCustomRedditAppId = state.redditClientId;
+    if (redlibLocked()) snapshot.AllowCustomRedlibInstances = JSON.stringify({
+      useRedlib: state.useRedlib,
+      redlibUrl: state.redlibUrl,
+    });
+    return snapshot;
+  };
+
+  const managedImportConflicts = (snapshot) => {
+    const conflicts = [];
+    for (const policy of Object.keys(snapshot)) {
+      if (policy === 'BookmarksList') {
+        if (snapshot[policy] !== JSON.stringify(state.bookmarks || [])) conflicts.push(MANAGED_POLICY_LABELS[policy] || policy);
+        continue;
+      }
+      if (policy === 'AllowCustomRedditAppId') {
+        if (snapshot[policy] !== state.redditClientId) conflicts.push(MANAGED_POLICY_LABELS[policy] || policy);
+        continue;
+      }
+      if (policy === 'AllowCustomRedlibInstances') {
+        const current = JSON.stringify({ useRedlib: state.useRedlib, redlibUrl: state.redlibUrl });
+        if (snapshot[policy] !== current) conflicts.push(MANAGED_POLICY_LABELS[policy] || policy);
+        continue;
+      }
+      if (policy === 'SkipOnboarding' && managedState[policy] !== true) continue;
+      const key = MANAGED_STATE_KEYS[policy];
+      if (key && snapshot[policy] !== state[key]) conflicts.push(MANAGED_POLICY_LABELS[policy] || policy);
+    }
+    return [...new Set(conflicts)];
+  };
+
+  const restoreManagedValues = (snapshot) => {
+    for (const [policy, value] of Object.entries(snapshot)) {
+      if (policy === 'BookmarksList') {
+        try { state.bookmarks = JSON.parse(value); } catch { state.bookmarks = []; }
+        continue;
+      }
+      if (policy === 'AllowCustomRedditAppId') {
+        state.redditClientId = value;
+        continue;
+      }
+      if (policy === 'AllowCustomRedlibInstances') {
+        try {
+          const valueObject = JSON.parse(value);
+          state.useRedlib = Boolean(valueObject.useRedlib);
+          state.redlibUrl = valueObject.redlibUrl || '';
+        } catch {}
+        continue;
+      }
+      const key = MANAGED_STATE_KEYS[policy];
+      if (key) state[key] = value;
+    }
+  };
+
+  const reapplyManagedSettings = () => {
+    for (const [policy, key] of Object.entries(MANAGED_STATE_KEYS)) {
+      if (!hasManagedPolicy(policy)) continue;
+      const value = managedState[policy];
+      if (policy === 'SkipOnboarding' && value !== true) continue;
+      if (typeof value === typeof state[key]) state[key] = value;
+    }
+    if (hasManagedPolicy('BookmarksList')) {
+      const managedList = Array.isArray(managedState.BookmarksList)
+        ? managedState.BookmarksList.map((bookmark, index) => ({
+            ...(bookmark && typeof bookmark === 'object' ? bookmark : {}),
+            id: bookmark?.id || `managed-${index}`,
+          }))
+        : [];
+      const normalized = normalizeImportedBookmarks(managedList) || [];
+      managedBookmarkIds = new Set(normalized.map((bookmark) => bookmark.id));
+      state.bookmarks = normalized;
+    } else {
+      managedBookmarkIds = new Set();
+    }
+    if (redditAppIdLocked()) state.redditClientId = '';
+    if (redlibLocked()) {
+      state.useRedlib = false;
+      state.redlibUrl = '';
+    }
+  };
+
+  const openManagedImportModal = (conflicts = []) => {
+    const modal = $('#managedModal');
+    const title = $('#managedModalTitle');
+    const body = $('#managedModalBody');
+    if (!modal || !title || !body) return;
+    title.textContent = 'Heya!';
+    body.textContent = '';
+    const intro = document.createElement('span');
+    intro.textContent = `Just as a little notice ${managedOrgLabel()} manages some of the settings so any that you imported cannot be changed:`;
+    body.append(intro);
+    const list = document.createElement('ul');
+    for (const conflict of conflicts) {
+      const item = document.createElement('li');
+      item.textContent = conflict;
+      list.append(item);
+    }
+    body.append(list);
+    modal.hidden = false;
+    void modal.offsetWidth;
+    requestAnimationFrame(() => modal.classList.add('show'));
+  };
+
+  const markManaged = (element, policyName, extra = false, markParent = true) => {
+    if (!element || (!hasManagedPolicy(policyName) && !extra)) return;
+    element.dataset.managedPolicy = policyName;
+    element.classList.add('managed-lock');
+    element.setAttribute('aria-disabled', 'true');
+    element.title = managedTooltip();
+    const parent = markParent ? element.closest('label, .fetch-row, .engine-item') : null;
+    if (parent && !hasManagedPolicy(parent.dataset.managedPolicy || '')) {
+      parent.dataset.managedPolicy = policyName;
+      parent.classList.add('managed-lock', 'is-managed-row');
+      parent.title = managedTooltip();
+    }
+  };
+
   const getEngines = () => [
     ...BUILTIN_ENGINES,
     ...(Array.isArray(state.customEngines) ? state.customEngines : []),
   ];
 
   const loadState = async () => {
+    let stored = {};
     try {
-      const stored = await ext.storage.local.get(null);
-      return { ...DEFAULTS, ...stored };
-    } catch {
-      return { ...DEFAULTS };
+      stored = await ext.storage.local.get(null) || {};
+    } catch {}
+    let next = { ...DEFAULTS, ...stored };
+
+    managedState = {};
+    try {
+      const managed = ext.storage.managed ? await ext.storage.managed.get(null) : null;
+      if (managed && typeof managed === 'object') managedState = { ...managed };
+    } catch {}
+    managedOrgName = typeof managedState.OrgName === 'string' && managedState.OrgName.trim()
+      ? managedState.OrgName.trim()
+      : 'your organization';
+    managedImportMask = Number.isInteger(managedState.AllowImportExport) ? managedState.AllowImportExport : 0;
+    managedCanDelete = typeof managedState.CanDeleteSettings === 'boolean' ? managedState.CanDeleteSettings : null;
+    managedAllowBookmarkEdit = managedState.AllowEditingBookmarkList !== false;
+    managedBookmarkIds = new Set();
+
+    for (const [policy, key] of Object.entries(MANAGED_STATE_KEYS)) {
+      if (!hasManagedPolicy(policy)) continue;
+      const value = managedState[policy];
+      if (policy === 'SkipOnboarding' && value !== true) continue;
+      if (typeof value === typeof next[key]) next[key] = value;
     }
+
+    if (hasManagedPolicy('BookmarksList')) {
+      const managedList = Array.isArray(managedState.BookmarksList)
+        ? managedState.BookmarksList.map((bookmark, index) => ({
+            ...(bookmark && typeof bookmark === 'object' ? bookmark : {}),
+            id: bookmark?.id || `managed-${index}`,
+          }))
+        : [];
+      const normalized = normalizeImportedBookmarks(managedList) || [];
+      managedBookmarkIds = new Set(normalized.map((bookmark) => bookmark.id));
+      const localOnly = (Array.isArray(next.bookmarks) ? next.bookmarks : [])
+        .filter((bookmark) => !String(bookmark?.id || '').startsWith('managed-'))
+        .filter((bookmark) => !normalized.some((item) => item.url === bookmark.url));
+      next.bookmarks = [...normalized, ...localOnly];
+    } else {
+      const kept = (Array.isArray(next.bookmarks) ? next.bookmarks : [])
+        .filter((bookmark) => !String(bookmark?.id || '').startsWith('managed-'));
+      if (kept.length !== (next.bookmarks || []).length) next.bookmarks = kept;
+    }
+
+    if (redditAppIdLocked()) next.redditClientId = '';
+    if (redlibLocked()) {
+      next.useRedlib = false;
+      next.redlibUrl = '';
+    }
+
+    return next;
   };
 
   const saveSoon = () => {
@@ -231,22 +513,43 @@
     return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(b);
   };
 
-  const setDateVars = (hue, lightText) => {
+  const blendRgb = (rgb, toward, amount) => rgb.map((value, index) => value + (toward[index] - value) * amount);
+
+  const contrastRatio = (a, b) => {
+    const first = relativeLuminance(...a);
+    const second = relativeLuminance(...b);
+    return (Math.max(first, second) + 0.05) / (Math.min(first, second) + 0.05);
+  };
+
+  const readableTextLightness = (hue, background, preferLight) => {
+    const lightnessSteps = preferLight ? [86, 90, 94, 98, 100] : [34, 28, 22, 16, 10, 5];
+    const readable = lightnessSteps.find((lightness) =>
+      contrastRatio(hslToRgb(hue, 74, lightness), background) >= 4.5);
+    return readable ?? lightnessSteps[lightnessSteps.length - 1];
+  };
+
+  const setDateVars = (hue, lightText, background) => {
     const root = document.documentElement;
-    const chip = hslToRgb(hue, 72, lightText ? 72 : 58).map(Math.round);
-    const textLightness = lightText ? 86 : 34;
-    const accentLightness = lightText ? 73 : 48;
+    const lightMode = root.dataset.mode === 'light';
+    const preferLight = background ? relativeLuminance(...background) < 0.42 : (lightMode ? false : lightText);
+    const textLightness = background
+      ? readableTextLightness(hue, background, preferLight)
+      : (lightMode ? 30 : (lightText ? 86 : 34));
+    const accentLightness = preferLight ? 73 : 48;
+    const chip = hslToRgb(hue, 72, preferLight ? 72 : 58).map(Math.round);
     root.style.setProperty('--date-color', `hsl(${hue} 74% ${textLightness}%)`);
     root.style.setProperty('--date-accent', `hsl(${hue} 82% ${accentLightness}%)`);
     root.style.setProperty('--date-chip-rgb', chip.join(', '));
-    root.dataset.dateTone = lightText ? 'light' : 'dark';
+    root.dataset.dateTone = preferLight ? 'light' : 'dark';
   };
 
   const applyDateTone = (rgb) => {
-    const [r, g, b] = rgb.map((value) => clampNumber(value, 0, 255));
-    const [hue, saturation] = rgbToHsl(r, g, b);
+    const sampled = rgb.map((value) => clampNumber(value, 0, 255));
+    const [hue, saturation] = rgbToHsl(...sampled);
     const cute = nearestCuteHue(hue, saturation);
-    setDateVars(cute, relativeLuminance(r, g, b) < 0.42);
+    const lightMode = document.documentElement.dataset.mode === 'light';
+    const background = lightMode ? blendRgb(sampled, [255, 255, 255], 0.55) : blendRgb(sampled, [0, 0, 0], 0.25);
+    setDateVars(cute, false, background);
   };
 
   const applyFallbackTone = (seed) => {
@@ -387,12 +690,28 @@
       document.head.append(el);
     }
     el.textContent = state.theme === 'custom' ? state.customCss || '' : '';
+    window.dispatchEvent(new CustomEvent('mew-layout-change'));
+  };
+
+  const resolveMode = () => {
+    if (state.followSystemTheme && window.matchMedia) {
+      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+    }
+    if (state.autoTimeTheme) {
+      const hour = new Date().getHours();
+      return hour >= 7 && hour < 19 ? 'light' : 'dark';
+    }
+    return ['dark', 'light'].includes(state.mode) ? state.mode : 'dark';
   };
 
   const applyTheme = () => {
     const theme = ['eh', 'material2', 'custom'].includes(state.theme) ? state.theme : 'eh';
+    const mode = ['dark', 'light'].includes(state.mode) ? state.mode : 'dark';
     state.theme = theme;
+    state.mode = mode;
+    const activeMode = resolveMode();
     document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.mode = activeMode;
     document.documentElement.dataset.searchPos = state.searchPos === 'non-center' ? 'non-center' : 'center';
     document.documentElement.dataset.clockPos = state.clockPos === 'center' ? 'center' : 'non-center';
     document.documentElement.dataset.heroPos = state.heroPos === 'center' ? 'center' : 'non-center';
@@ -405,7 +724,10 @@
     const heroWrap = $('#heroPosWrap');
     if (heroWrap) heroWrap.hidden = !['material2', 'custom'].includes(theme);
     $$('.seg[data-theme-choice]').forEach((button) => {
-      button.classList.toggle('active', button.dataset.themeChoice === theme);
+      button.classList.toggle('active', button.dataset.themeChoice === state.theme);
+    });
+    $$('.seg[data-mode-choice]').forEach((button) => {
+      button.classList.toggle('active', button.dataset.modeChoice === state.mode);
     });
     $$('.seg[data-search-pos]').forEach((button) => {
       button.classList.toggle('active', button.dataset.searchPos === state.searchPos);
@@ -416,15 +738,50 @@
     $$('.seg[data-hero-pos]').forEach((button) => {
       button.classList.toggle('active', button.dataset.heroPos === state.heroPos);
     });
+    window.dispatchEvent(new CustomEvent('mew-layout-change'));
     queueDateTone();
+  };
+
+  const layoutAnimations = new WeakMap();
+
+  const animateLayoutChange = (mutator) => {
+    const targets = [
+      $('#searchForm'), $('.clock-block'), $('.shell'),
+      $('#ny-strip'), $('#thanksgiving-doodle'), $('#yuri-doodle'),
+      $('#pride-ribbon'), $('#rosesarered-strip'),
+    ].filter(Boolean);
+    const before = new Map(targets.map((el) => [el, el.getBoundingClientRect()]));
+    mutator();
+    requestAnimationFrame(() => {
+      const moved = [];
+      targets.forEach((el) => {
+        const first = before.get(el);
+        const last = el.getBoundingClientRect();
+        const dx = first.left - last.left;
+        const dy = first.top - last.top;
+        if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) return;
+        moved.push({ el, dx, dy });
+      });
+      const roots = moved.filter(({ el }) => !moved.some(({ el: other }) => other !== el && other.contains(el)));
+      roots.forEach(({ el, dx, dy }) => {
+        layoutAnimations.get(el)?.cancel();
+        const animation = el.animate(
+          [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }],
+          { duration: 360, easing: 'cubic-bezier(0.2, 0.85, 0.2, 1)' },
+        );
+        layoutAnimations.set(el, animation);
+      });
+    });
   };
 
   const renderClockTick = () => {
     const now = new Date();
+    document.documentElement.dataset.clockSeconds = state.clockSeconds ? 'on' : 'off';
     const clock = $('#clock');
     const parts = new Intl.DateTimeFormat(undefined, {
       hour: '2-digit',
       minute: '2-digit',
+      ...(state.clockSeconds ? { second: '2-digit' } : {}),
       hour12: !state.clock24,
     }).formatToParts(now);
     clock.textContent = '';
@@ -829,6 +1186,10 @@
       del.type = 'button';
       del.textContent = 'remove';
       del.addEventListener('click', () => removeBookmark(bookmark.id));
+      if (managedState.AllowEditingBookmarkList === false) {
+        markManaged(edit, 'AllowEditingBookmarkList');
+        markManaged(del, 'AllowEditingBookmarkList');
+      }
       actions.append(edit, del);
       row.append(meta, actions);
       list.append(row);
@@ -838,12 +1199,17 @@
   const renderBookmarks = () => {
     const section = $('#bookmarks');
     const list = $('#bookmarkList');
+    const orgList = $('#orgList');
+    const orgSites = $('#orgSites');
     if (!section || !list) return;
     section.hidden = !state.showBookmarks;
     section.dataset.align = state.bookmarkAlign === 'left' ? 'left' : 'center';
     section.classList.toggle('separate-recents', Boolean(state.addRecentBookmarks && state.separateRecents));
     if (!state.showBookmarks) return;
     list.textContent = '';
+    if (orgList) orgList.textContent = '';
+    const splitOrg = Boolean(state.separateOrgBookmarks && managedBookmarkIds.size && orgList);
+    if (orgSites) orgSites.hidden = !splitOrg;
     if (state.addRecentBookmarks && !state.separateRecents) {
       const hidden = new Set(state.hiddenRecentSites || []);
       const recents = (lastRecentSites || []).filter((site) =>
@@ -897,8 +1263,12 @@
         event.stopPropagation();
         removeBookmark(bookmark.id);
       });
+      if (managedState.AllowEditingBookmarkList === false) {
+        markManaged(edit, 'AllowEditingBookmarkList');
+        markManaged(remove, 'AllowEditingBookmarkList');
+      }
       item.append(iconWrap, label, remove, edit);
-      list.append(item);
+      (splitOrg && managedBookmarkIds.has(bookmark.id) ? orgList : list).append(item);
     }
   };
 
@@ -908,7 +1278,14 @@
     renderBookmarkSettings();
   };
 
+  const blockBookmarkEdit = () => {
+    if (managedState.AllowEditingBookmarkList !== false) return false;
+    openManagedModal('AllowEditingBookmarkList');
+    return true;
+  };
+
   const addBookmark = async (bookmark, options = {}) => {
+    if (blockBookmarkEdit()) return false;
     const { silent = false } = options;
     const normal = {
       id: bookmark.id || `bm-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
@@ -931,6 +1308,7 @@
   };
 
   const removeBookmark = async (id) => {
+    if (blockBookmarkEdit()) return;
     const list = state.bookmarks || [];
     const index = list.findIndex((item) => item.id === id);
     if (index === -1) return;
@@ -946,6 +1324,7 @@
   };
 
   const openBookmarkModal = (bookmark = null) => {
+    if (blockBookmarkEdit()) return;
     const modal = $('#bookmarkModal');
     if (!modal) return;
     editingBookmarkId = bookmark && bookmark.id ? bookmark.id : null;
@@ -964,6 +1343,7 @@
       : 'leave the icon empty and we will grab the favicon for you!';
     $('#bookmarkUploadWrap').style.opacity = $('#bookmarkUseFavicon').checked ? '1' : '0.65';
     modal.hidden = false;
+    void modal.offsetWidth;
     requestAnimationFrame(() => modal.classList.add('show'));
     setTimeout(() => $('#bookmarkName').focus(), 50);
   };
@@ -980,7 +1360,9 @@
   const openShortcutsModal = () => {
     const modal = $('#shortcutsModal');
     if (!modal) return;
+    renderShortcuts();
     modal.hidden = false;
+    void modal.offsetWidth;
     requestAnimationFrame(() => modal.classList.add('show'));
   };
 
@@ -994,6 +1376,7 @@
   };
 
   const saveBookmarkFromModal = async () => {
+    if (blockBookmarkEdit()) return;
     const url = normalizeBookmarkUrl($('#bookmarkUrl').value);
     if (!url) {
       toast('that site url is not valid');
@@ -1257,6 +1640,12 @@
       renderRecentSites(lastRecentSites);
     });
 
+    $('#separateOrgBookmarks').addEventListener('change', async (event) => {
+      state.separateOrgBookmarks = event.target.checked;
+      await saveLight();
+      renderBookmarks();
+    });
+
     $('#addBookmark').addEventListener('click', () => openBookmarkModal());
 
     $('#clearHiddenRecent').addEventListener('click', async () => {
@@ -1358,7 +1747,7 @@
   };
 
   const showSettingsTab = (tab) => {
-    settingsTab = ['look', 'engine', 'doodles'].includes(tab) ? tab : 'look';
+    settingsTab = ['look', 'engine', 'doodles', 'about'].includes(tab) ? tab : 'look';
     $$('.settings-tab').forEach((button) => {
       const active = button.dataset.settingsTab === settingsTab;
       button.classList.toggle('active', active);
@@ -1369,7 +1758,63 @@
     });
   };
 
+  const applyAboutInfo = () => {
+    const info = globalThis.MEW_ABOUT || {};
+    const manifest = ext?.runtime?.getManifest?.() || {};
+    const version = info.version || manifest.version || '';
+    const commit = info.commit || '';
+    const commitMessage = info.commitMessage || '';
+    const commitUrl = info.commitUrl || 'https://github.com/ehshit/ehnewtab/commits/main';
+    $('#aboutVersion')?.replaceChildren(document.createTextNode(version));
+    const commitLink = $('#aboutCommit');
+    if (commitLink) {
+      commitLink.href = commitUrl;
+      commitLink.textContent = commit ? `(${commit.slice(0, 7)})` : '(commit)';
+    }
+    const messageLink = $('#aboutCommitMessage');
+    if (messageLink) {
+      messageLink.href = commitUrl;
+      messageLink.textContent = commitMessage;
+      messageLink.hidden = !commitMessage;
+    }
+  };
+
+  const openCreditsModal = () => {
+    const modal = $('#creditsModal');
+    if (!modal) return;
+    modal.hidden = false;
+    void modal.offsetWidth;
+    requestAnimationFrame(() => modal.classList.add('show'));
+  };
+
+  const closeCreditsModal = () => {
+    const modal = $('#creditsModal');
+    if (!modal || modal.hidden) return;
+    modal.classList.remove('show');
+    setTimeout(() => {
+      modal.hidden = true;
+    }, 180);
+  };
+
+  const openDeltaruneCreditsModal = () => {
+    const modal = $('#deltaruneCreditsModal');
+    if (!modal) return;
+    modal.hidden = false;
+    void modal.offsetWidth;
+    requestAnimationFrame(() => modal.classList.add('show'));
+  };
+
+  const closeDeltaruneCreditsModal = () => {
+    const modal = $('#deltaruneCreditsModal');
+    if (!modal || modal.hidden) return;
+    modal.classList.remove('show');
+    setTimeout(() => {
+      modal.hidden = true;
+    }, 180);
+  };
+
   const syncHalloweenReset = () => {
+
     const button = $('#resetHalloween');
     if (button) button.hidden = state.doodlePick !== 'halloween';
   };
@@ -1417,38 +1862,30 @@
     }
   };
 
+  const requestHostAccess = async (origin) => {
+    if (!ext?.permissions) return true;
+    try {
+      if (ext.permissions.request) {
+        const granted = await ext.permissions.request({ origins: [origin] });
+        if (granted) return true;
+      }
+    } catch {}
+    try {
+      if (ext.permissions.contains) return Boolean(await ext.permissions.contains({ origins: [origin] }));
+    } catch {}
+    return false;
+  };
+
   const requestRedlibAccess = async () => {
     const base = normalizeRedlibUrl(state.redlibUrl);
     if (!base) {
       toast('add a redlib instance url first');
       return false;
     }
-    const origins = [`${base}/*`];
-    if (!ext.permissions) return true;
-    try {
-      if (ext.permissions.contains && await ext.permissions.contains({ origins })) return true;
-    } catch {}
-    if (!ext.permissions.request) return true;
-    try {
-      return await ext.permissions.request({ origins });
-    } catch {
-      return false;
-    }
+    return requestHostAccess(`${base}/*`);
   };
 
-  const requestSafebooruAccess = async () => {
-    const origins = ['https://safebooru.org/*'];
-    if (!ext.permissions) return true;
-    try {
-      if (ext.permissions.contains && await ext.permissions.contains({ origins })) return true;
-    } catch {}
-    if (!ext.permissions.request) return true;
-    try {
-      return await ext.permissions.request({ origins });
-    } catch {
-      return false;
-    }
-  };
+  const requestSafebooruAccess = () => requestHostAccess('https://safebooru.org/*');
 
   const setupSettings = () => {
     $('#openSettings').addEventListener('click', openSettings);
@@ -1459,13 +1896,17 @@
 
     $$('.seg[data-src]').forEach((button) => {
       button.addEventListener('click', async () => {
-        state.source = button.dataset.src;
+        const nextSource = button.dataset.src;
+        if (nextSource === 'safebooru' && nextSource !== state.source) {
+          const allowed = await requestSafebooruAccess();
+          if (!allowed) {
+            toast('safebooru access was not allowed');
+            return;
+          }
+        }
+        state.source = nextSource;
         syncUI();
         saveLight();
-        if (state.source === 'safebooru') {
-          const allowed = await requestSafebooruAccess();
-          if (!allowed) toast('safebooru access was not allowed');
-        }
         resolveBackground({ silent: true });
       });
     });
@@ -1483,26 +1924,59 @@
       });
     });
 
+    $$('.seg[data-mode-choice]').forEach((button) => {
+      button.addEventListener('click', () => {
+        state.followSystemTheme = false;
+        state.autoTimeTheme = false;
+        state.mode = button.dataset.modeChoice;
+        applyTheme();
+        syncUI();
+        saveLight();
+      });
+    });
+
+    $('#followSystemTheme').addEventListener('change', (event) => {
+      state.followSystemTheme = event.target.checked;
+      if (state.followSystemTheme) state.autoTimeTheme = false;
+      applyTheme();
+      syncUI();
+      saveLight();
+    });
+
+    $('#autoTimeTheme').addEventListener('change', (event) => {
+      state.autoTimeTheme = event.target.checked;
+      if (state.autoTimeTheme) state.followSystemTheme = false;
+      applyTheme();
+      syncUI();
+      saveLight();
+    });
+
     $$('.seg[data-search-pos]').forEach((button) => {
       button.addEventListener('click', () => {
-        state.searchPos = button.dataset.searchPos === 'non-center' ? 'non-center' : 'center';
-        applyTheme();
+        animateLayoutChange(() => {
+          state.searchPos = button.dataset.searchPos === 'non-center' ? 'non-center' : 'center';
+          applyTheme();
+        });
         saveLight();
       });
     });
 
     $$('.seg[data-clock-pos]').forEach((button) => {
       button.addEventListener('click', () => {
-        state.clockPos = button.dataset.clockPos === 'center' ? 'center' : 'non-center';
-        applyTheme();
+        animateLayoutChange(() => {
+          state.clockPos = button.dataset.clockPos === 'center' ? 'center' : 'non-center';
+          applyTheme();
+        });
         saveLight();
       });
     });
 
     $$('.seg[data-hero-pos]').forEach((button) => {
       button.addEventListener('click', () => {
-        state.heroPos = button.dataset.heroPos === 'center' ? 'center' : 'non-center';
-        applyTheme();
+        animateLayoutChange(() => {
+          state.heroPos = button.dataset.heroPos === 'center' ? 'center' : 'non-center';
+          applyTheme();
+        });
         saveLight();
       });
     });
@@ -1528,8 +2002,21 @@
       resolveBackground({ silent: true });
     });
 
+    $('#filterSuggestive').addEventListener('change', (event) => {
+      state.filterSuggestive = event.target.checked;
+      saveSoon();
+      resolveBackground({ silent: true });
+    });
+
+
     $('#useRedlib').addEventListener('change', async (event) => {
       const wantsRedlib = event.target.checked;
+      if (redlibLocked()) {
+        state.useRedlib = false;
+        syncUI();
+        openManagedModal('AllowCustomRedlibInstances');
+        return;
+      }
       if (wantsRedlib) {
         const allowed = await requestRedlibAccess();
         if (!allowed) {
@@ -1548,6 +2035,11 @@
     });
 
     $('#redlibUrl').addEventListener('change', async (event) => {
+      if (redlibLocked()) {
+        syncUI();
+        openManagedModal('AllowCustomRedlibInstances');
+        return;
+      }
       state.redlibUrl = event.target.value.trim();
       saveLight();
       if (!state.useRedlib) return;
@@ -1581,6 +2073,7 @@
     $('#doodlePick').addEventListener('change', (event) => {
       state.doodlePick = event.target.value;
       state.doodles = true;
+      state.onboardingDoodleSeen = '';
       state.doodleDate = window.MEW_SEASONAL?.SEASONAL[state.doodlePick]?.dates?.[0]?.value || '';
       saveLight().then(() => location.reload());
     });
@@ -1590,6 +2083,7 @@
       doodleDate.addEventListener('change', (event) => {
         state.doodleDate = event.target.value;
         state.doodles = true;
+        state.onboardingDoodleSeen = '';
         saveLight().then(() => location.reload());
       });
     }
@@ -1610,9 +2104,28 @@
       renderClockTick();
     });
 
+    $('#clockSeconds').addEventListener('change', (event) => {
+      state.clockSeconds = event.target.checked;
+      saveSoon();
+      renderClockTick();
+    });
+
     $('#hideTopbar').addEventListener('change', (event) => {
       state.hideTopbar = event.target.checked;
       document.documentElement.classList.toggle('hide-topbar', state.hideTopbar);
+      syncDeviceSettings();
+      saveLight();
+    });
+
+    $('#quickGestures').addEventListener('change', (event) => {
+      state.quickGestures = event.target.checked;
+      syncDeviceSettings();
+      saveLight();
+    });
+
+    $('#showTouchDock').addEventListener('change', (event) => {
+      state.showTouchDock = event.target.checked;
+      syncDeviceSettings();
       saveLight();
     });
 
@@ -1643,10 +2156,65 @@
     $('#removeUpload').addEventListener('click', removeUpload);
     $('#tryFetch').addEventListener('click', tryFetch);
     $('#exportSettings').addEventListener('click', exportSettings);
+    $('#deleteSettings').addEventListener('click', openResetModal);
+    $('#resetCancel').addEventListener('click', closeResetModal);
+    $('#resetConfirm').addEventListener('click', performReset);
+    $('[data-close-reset-modal]')?.addEventListener('click', closeResetModal);
+    $('#closeManagedModal')?.addEventListener('click', closeManagedModal);
+    $('#managedModalOk')?.addEventListener('click', closeManagedModal);
+    $('[data-close-managed-modal]')?.addEventListener('click', closeManagedModal);
+    $('#openAbout')?.addEventListener('click', () => showSettingsTab('about'));
+    $('#creditsButton')?.addEventListener('click', openCreditsModal);
+    $('#creditsOk')?.addEventListener('click', closeCreditsModal);
+    $('#closeCreditsModal')?.addEventListener('click', closeCreditsModal);
+    $('[data-close-credits-modal]')?.addEventListener('click', closeCreditsModal);
+    $('#openDeltaruneCredits')?.addEventListener('click', openDeltaruneCreditsModal);
+    $('#deltaruneCreditsOk')?.addEventListener('click', closeDeltaruneCreditsModal);
+    $('#closeDeltaruneCredits')?.addEventListener('click', closeDeltaruneCreditsModal);
+    $('[data-close-deltarune-credits-modal]')?.addEventListener('click', closeDeltaruneCreditsModal);
+
+    $('#onboardingSkip')?.addEventListener('click', finishOnboarding);
+    $('#onboardingBack')?.addEventListener('click', () => {
+      if (onboardingIndex <= 0) return;
+      onboardingIndex -= 1;
+      renderOnboardingStep();
+    });
+    $('#onboardingNext')?.addEventListener('click', () => {
+      const step = onboardingSteps[onboardingIndex];
+      if (!step || step.extra === 'migrate') return;
+      if (step.extra === 'import') {
+        removeOnboardingImportPreview();
+        pendingImportPlan = null;
+        pendingImportFile = null;
+        const finalIndex = onboardingSteps.findIndex((entry) => entry.key === 'final');
+        onboardingIndex = finalIndex < 0 ? onboardingSteps.length - 1 : finalIndex;
+        renderOnboardingStep();
+        return;
+      }
+      if (onboardingIndex === onboardingSteps.length - 1) {
+        const importFile = pendingImportFile;
+        pendingImportFile = null;
+        finishOnboarding(!importFile);
+        if (importFile) void importSettings(importFile, { fromOnboarding: true });
+        return;
+      }
+      onboardingIndex += 1;
+      renderOnboardingStep();
+    });
     $('#importSettings').addEventListener('click', () => $('#importSettingsFile').click());
-    $('#importSettingsFile').addEventListener('change', (event) => {
+    $('#importSettingsFile').addEventListener('change', async (event) => {
       const file = event.target.files?.[0];
       event.target.value = '';
+      if (!file) return;
+      if (!$('#onboardingModal')?.hidden && onboardingSteps[onboardingIndex]?.extra === 'import') {
+        try {
+          await prepareImportPreview(file);
+        } catch (error) {
+          console.warn('[mew tab] import preview failed', error);
+          toast('that json is not valid :c');
+        }
+        return;
+      }
       importSettings(file);
     });
     const fetchWallpapers = $('#fetchWallpapers');
@@ -1663,11 +2231,21 @@
   const bindText = (selector, key, refetch) => {
     const el = $(selector);
     el.addEventListener('input', () => {
+      if (key === 'redditClientId' && redditAppIdLocked()) {
+        openManagedModal('AllowCustomRedditAppId');
+        syncUI();
+        return;
+      }
       state[key] = el.value;
       saveSoon();
     });
     if (refetch) {
       el.addEventListener('change', () => {
+        if (key === 'redditClientId' && redditAppIdLocked()) {
+          openManagedModal('AllowCustomRedditAppId');
+          syncUI();
+          return;
+        }
         state[key] = el.value;
         resolveBackground({ silent: true });
       });
@@ -1683,6 +2261,270 @@
     });
   };
 
+  const phoneQuery = window.matchMedia?.('(hover: none) and (pointer: coarse)');
+  const coarseQuery = window.matchMedia?.('(pointer: coarse)');
+  const anyCoarseQuery = window.matchMedia?.('(any-pointer: coarse)');
+  const noHoverQuery = window.matchMedia?.('(hover: none)');
+  const isPhoneLike = () => Boolean(
+    phoneQuery?.matches ||
+    ((coarseQuery?.matches || anyCoarseQuery?.matches) && (noHoverQuery?.matches || window.innerWidth <= 900)) ||
+    (navigator.maxTouchPoints > 0 && window.innerWidth <= 900)
+  );
+
+  const isGestureTarget = (target) => {
+    if (!(target instanceof Element)) return true;
+    return !target.closest('a, button, input, select, textarea, label, .topbar, .search, .bookmarks, .settings, .modal, .toast, .touch-dock, .attr');
+  };
+
+  const syncTouchDock = () => {
+    const fetch = $('#touchFetch');
+    if (fetch) fetch.hidden = Boolean($('#fetchWallpapers')?.hidden);
+  };
+
+  const toggleTouchDock = (force) => {
+    const dock = $('#touchDock');
+    const actions = $('#touchActions');
+    const trigger = $('#touchMenu');
+    if (!dock || !actions || !trigger) return;
+    const open = typeof force === 'boolean' ? force : !dock.classList.contains('open');
+    dock.classList.toggle('open', open);
+    actions.setAttribute('aria-hidden', String(!open));
+    trigger.setAttribute('aria-expanded', String(open));
+    trigger.textContent = open ? '[ close ]' : '[ menu ]';
+  };
+
+  const closeTouchDock = () => toggleTouchDock(false);
+
+  const syncDeviceSettings = () => {
+    const phone = isPhoneLike();
+    const quickWrap = $('#quickGesturesWrap');
+    const gestureHint = $('#gestureHint');
+    const dockWrap = $('#touchDockWrap');
+    const dockHint = $('#touchDockHint');
+    const topbarHint = $('#topbarHint');
+    if (topbarHint) {
+      topbarHint.innerHTML = phone
+        ? 'hiding it? swipe right on empty space to see the gesture shortcuts in case you forget!'
+        : 'hiding it? press <code>?</code> anytime to see the shortcut keys in case you forget!';
+    }
+    if (quickWrap) quickWrap.hidden = !phone;
+    const quickInput = $('#quickGestures');
+    if (quickInput) quickInput.disabled = !phone;
+    if (gestureHint) {
+      gestureHint.hidden = !phone;
+      gestureHint.textContent = 'swipe right on empty space to open the menu';
+    }
+    if (dockWrap) dockWrap.hidden = !phone;
+    const dockInput = $('#showTouchDock');
+    if (dockInput) dockInput.disabled = !phone;
+    if (dockHint) {
+      dockHint.hidden = !phone;
+      dockHint.textContent = 'add a [ menu ] bar to access your stuff again';
+    }
+    document.documentElement.dataset.phone = phone ? 'on' : 'off';
+    document.documentElement.dataset.touchDock = state.showTouchDock ? 'on' : 'off';
+    document.documentElement.dataset.gestures = state.quickGestures ? 'on' : 'off';
+    $('#quickGestures').checked = Boolean(state.quickGestures);
+    $('#showTouchDock').checked = Boolean(state.showTouchDock);
+    syncTouchDock();
+    renderShortcuts();
+    if (!phone || !state.showTouchDock || !state.hideTopbar) closeTouchDock();
+  };
+
+  const triggerTouchDock = () => {
+    if (!isPhoneLike() || !state.quickGestures) return;
+    toggleTouchDock(true);
+  };
+
+  const setupTouchDock = () => {
+    $('#touchMenu')?.addEventListener('click', () => toggleTouchDock());
+    $('#touchSearch')?.addEventListener('click', () => {
+      closeTouchDock();
+      $('#q')?.focus();
+    });
+    $('#touchFetch')?.addEventListener('click', () => {
+      closeTouchDock();
+      $('#fetchWallpapers')?.click();
+    });
+    $('#touchShuffle')?.addEventListener('click', () => {
+      closeTouchDock();
+      $('#shuffle')?.click();
+    });
+    $('#touchShortcuts')?.addEventListener('click', () => {
+      closeTouchDock();
+      openShortcutsModal();
+    });
+    $('#touchSettings')?.addEventListener('click', () => {
+      closeTouchDock();
+      openSettings();
+    });
+    syncDeviceSettings();
+  };
+
+  const setupGestures = () => {
+    let drag = null;
+    const DRAG_X = 55;
+    const DRAG_Y = 36;
+
+    document.addEventListener('pointerdown', (event) => {
+      if (!isPhoneLike() || !state.quickGestures) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      if (!isGestureTarget(event.target)) return;
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+    }, { passive: true });
+
+    document.addEventListener('pointermove', (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (dx > 8 && Math.abs(dy) <= DRAG_Y) event.preventDefault();
+    }, { passive: false });
+
+    document.addEventListener('pointerup', (event) => {
+      if (!drag || event.pointerId !== drag.id) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      drag = null;
+      if (dx >= DRAG_X && Math.abs(dy) <= DRAG_Y) triggerTouchDock();
+    }, { passive: true });
+
+    document.addEventListener('pointercancel', (event) => {
+      if (drag && event.pointerId === drag.id) drag = null;
+    }, { passive: true });
+  };
+
+  const renderShortcuts = () => {
+    const list = $('#shortcutList');
+    const hint = $('#shortcutHint');
+    const title = $('#shortcutTitle');
+    const modalCard = $('#shortcutsModal .modal-card');
+    if (!list) return;
+    list.textContent = '';
+    const setTitle = (value) => {
+      if (title) title.textContent = value;
+      modalCard?.setAttribute('aria-label', value);
+    };
+    const addRow = (key, label, demoClass) => {
+      const row = document.createElement('li');
+      const badge = document.createElement(demoClass ? 'span' : 'kbd');
+      if (demoClass) {
+        badge.className = `gesture-demo ${demoClass}`;
+        const dot = document.createElement('span');
+        dot.className = 'gesture-dot';
+        badge.append(dot);
+      } else {
+        badge.textContent = key;
+      }
+      const text = document.createElement('span');
+      text.textContent = label;
+      row.append(badge, text);
+      list.append(row);
+    };
+    if (!isPhoneLike() || (!state.quickGestures && !state.showTouchDock)) {
+      setTitle('keyboard shortcuts');
+      addRow('f', 'fetch wallpapers');
+      addRow('s', 'shuffle wallpaper');
+      addRow(',', 'open settings');
+      addRow('/', 'focus search');
+      addRow('?', 'show these shortcuts');
+      if (hint) hint.textContent = 'since you just hid the top bar, here are the keys to get back';
+      return;
+    }
+    setTitle('gesture shortcuts');
+    if (state.quickGestures) {
+      addRow('', 'swipe right on empty space', 'mouse-drag');
+    }
+    if (state.showTouchDock) addRow('[ menu ]', 'Menu Bar');
+    addRow('[ gestures ]', 'show these gesture shortcuts');
+    if (hint) {
+      hint.textContent = 'here are the little gestures in case you forget on how to access things';
+    }
+  };
+
+  const syncDoodleDock = () => {
+    const margin = 48;
+    const excluded = new Set(['bg', 'overlay', 'settings', 'toast', 'shortcutsModal', 'bookmarkModal', 'xmas-lights', 'ny-strip']);
+    const occupied = Array.from(document.body.children).some((el) => {
+      if (!(el instanceof HTMLElement) || excluded.has(el.id)) return false;
+      if (el.id === 'touchDock' || el.classList.contains('scrim')) return false;
+      const style = getComputedStyle(el);
+      if (!['fixed', 'absolute'].includes(style.position)) return false;
+      if (style.visibility === 'hidden' || style.display === 'none' || Number(style.opacity) === 0) return false;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 4 || rect.height < 4) return false;
+      if (rect.width > window.innerWidth * 0.9 && rect.height > window.innerHeight * 0.9) return false;
+      return rect.right > window.innerWidth - margin && rect.bottom > window.innerHeight - margin;
+    });
+    document.documentElement.classList.toggle('doodle-right', occupied);
+  };
+
+  const setupBookmarkHold = () => {
+    let hold = null;
+    let suppressClick = false;
+    const HOLD_MS = 450;
+    const HIDE_MS = 9000;
+
+    document.addEventListener('click', (event) => {
+      if (!suppressClick) return;
+      suppressClick = false;
+      event.preventDefault();
+      event.stopPropagation();
+    }, true);
+
+    const reveal = (item) => {
+      clearTimeout(item._controlsHideTimer);
+      document.querySelectorAll('.bookmark-item.controls-open, .recent-item.controls-open').forEach((open) => {
+        if (open !== item) open.classList.remove('controls-open');
+      });
+      item.classList.add('controls-open');
+      item._controlsHideTimer = setTimeout(() => item.classList.remove('controls-open'), HIDE_MS);
+    };
+
+    document.addEventListener('pointerdown', (event) => {
+      if (!isPhoneLike() || event.pointerType !== 'touch') return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (!target || target.closest('button')) return;
+      const item = target.closest('.bookmark-item, .recent-item');
+      if (!item) return;
+      const current = { item, id: event.pointerId, x: event.clientX, y: event.clientY, revealed: false, timer: 0 };
+      current.timer = setTimeout(() => {
+        if (hold !== current) return;
+        current.revealed = true;
+        reveal(current.item);
+      }, HOLD_MS);
+      hold = current;
+    }, { passive: true });
+
+    document.addEventListener('pointermove', (event) => {
+      if (!hold || event.pointerId !== hold.id) return;
+      if (Math.abs(event.clientX - hold.x) > 12 || Math.abs(event.clientY - hold.y) > 12) {
+        clearTimeout(hold.timer);
+        hold = null;
+      }
+    }, { passive: true });
+
+    document.addEventListener('pointerup', (event) => {
+      if (!hold || event.pointerId !== hold.id) return;
+      clearTimeout(hold.timer);
+      if (hold.revealed) {
+        event.preventDefault();
+        suppressClick = true;
+        setTimeout(() => { suppressClick = false; }, 350);
+      }
+      hold = null;
+    }, { passive: false });
+
+    document.addEventListener('pointercancel', (event) => {
+      if (!hold || event.pointerId !== hold.id) return;
+      clearTimeout(hold.timer);
+      hold = null;
+    }, { passive: true });
+
+    window.addEventListener('resize', syncDoodleDock);
+    new MutationObserver(syncDoodleDock).observe(document.body, { childList: true });
+    syncDoodleDock();
+  };
+
   const syncUI = () => {
     $$('.seg[data-src]').forEach((button) => {
       button.classList.toggle('active', button.dataset.src === state.source);
@@ -1690,6 +2532,22 @@
     $$('.seg[data-theme-choice]').forEach((button) => {
       button.classList.toggle('active', button.dataset.themeChoice === state.theme);
     });
+    const modeLockPolicy = hasManagedPolicy('ColorMode')
+      ? 'ColorMode'
+      : ((hasManagedPolicy('FollowSystemTheme') && managedState.FollowSystemTheme === true)
+        ? 'FollowSystemTheme'
+        : ((hasManagedPolicy('AutoTimeTheme') && managedState.AutoTimeTheme === true)
+          ? 'AutoTimeTheme'
+          : ''));
+    $$('.seg[data-mode-choice]').forEach((button) => {
+      button.classList.toggle('active', button.dataset.modeChoice === state.mode);
+      button.disabled = Boolean(state.followSystemTheme || state.autoTimeTheme);
+      if (modeLockPolicy) markManaged(button, modeLockPolicy, false, false);
+    });
+    const followSystemTheme = $('#followSystemTheme');
+    if (followSystemTheme) followSystemTheme.checked = Boolean(state.followSystemTheme);
+    const autoTimeTheme = $('#autoTimeTheme');
+    if (autoTimeTheme) autoTimeTheme.checked = Boolean(state.autoTimeTheme);
     $$('.seg[data-search-pos]').forEach((button) => {
       button.classList.toggle('active', button.dataset.searchPos === state.searchPos);
     });
@@ -1707,6 +2565,7 @@
     $('#heroPosWrap').hidden = !['material2', 'custom'].includes(state.theme);
     $('#fetchRow').hidden = !['reddit', 'safebooru'].includes(state.source);
     $('#fetchWallpapers').hidden = !['reddit', 'safebooru'].includes(state.source);
+    syncTouchDock();
     $('#redlibFields').hidden = !state.useRedlib;
     $('#customCss').value = state.customCss || '';
     $('#subreddit').value = state.subreddit;
@@ -1714,9 +2573,12 @@
     $('#sort').value = state.sort;
     $('#time').value = state.time;
     $('#nsfw').checked = Boolean(state.nsfw);
+    $('#filterSuggestive').checked = Boolean(state.filterSuggestive);
     $('#redditClientId').value = state.redditClientId || '';
+    $('#redditClientId').readOnly = redditAppIdLocked();
     $('#useRedlib').checked = Boolean(state.useRedlib);
     $('#redlibUrl').value = state.redlibUrl || '';
+    $('#redlibUrl').readOnly = redlibLocked();
     $('#safebooruTags').value = state.safebooruTags || '';
     $('#bgUrl').value = state.bgUrl || '';
     $('#dim').value = state.dim;
@@ -1733,19 +2595,55 @@
       $('#engine').value = state.engine;
     }
     $('#clock24').checked = Boolean(state.clock24);
+    $('#clockSeconds').checked = Boolean(state.clockSeconds);
     $('#hideTopbar').checked = Boolean(state.hideTopbar);
     $('#showBookmarks').checked = Boolean(state.showBookmarks);
     $('#addRecentBookmarks').checked = Boolean(state.addRecentBookmarks);
     $('#separateRecents').checked = Boolean(state.separateRecents);
+    $('#separateOrgBookmarks').checked = Boolean(state.separateOrgBookmarks);
+    const orgPoliciesOn = hasAnyManagedPolicy();
+    const hasOrgBookmarks = managedBookmarkIds.size > 0;
+    if ($('#separateOrgBookmarksWrap')) $('#separateOrgBookmarksWrap').hidden = !orgPoliciesOn;
+    if ($('#orgBookmarksHint')) $('#orgBookmarksHint').hidden = !hasOrgBookmarks;
+
+    markManaged($('#filterSuggestive'), 'FilterOutSuggestiveContent');
+    markManaged($('#nsfw'), 'IncludeNSFW');
+    $$('.seg[data-src]').forEach((button) => markManaged(button, 'WallpaperSource'));
+    markManaged($('#safebooruTags'), 'SafebooruTags');
+    markManaged($('#doodlesOn'), 'DoodlesEnabled');
+    markManaged($('#doodleQuality'), 'DoodleQuality');
+    markManaged($('#followSystemTheme'), 'FollowSystemTheme');
+    markManaged($('#autoTimeTheme'), 'AutoTimeTheme');
+    markManaged($('#clock24'), 'Clock24');
+    markManaged($('#clockSeconds'), 'ClockSeconds');
+    markManaged($('#hideTopbar'), 'HideTopbar');
+    markManaged($('#showBookmarks'), 'BookmarksEnabled');
+    markManaged($('#addBookmark'), 'AllowEditingBookmarkList');
+    if (managedImportDisabled()) markManaged($('#importSettings'), 'AllowImportExport', false, false);
+    if (managedExportDisabled()) {
+      markManaged($('#exportFormat'), 'AllowImportExport', false, false);
+      markManaged($('#exportSettings'), 'AllowImportExport', false, false);
+      markManaged($('#backupBeforeReset'), 'AllowImportExport', false, false);
+    }
+    if (managedCanDelete === false) markManaged($('#deleteSettings'), 'CanDeleteSettings', false, false);
+    if (redditAppIdLocked()) markManaged($('#redditClientId'), 'AllowCustomRedditAppId', false, false);
+    if (redlibLocked()) {
+      markManaged($('#useRedlib'), 'AllowCustomRedlibInstances', false, false);
+      markManaged($('#redlibUrl'), 'AllowCustomRedlibInstances', false, false);
+    }
+
     syncBookmarkAlignUI();
     $('#uploadInfo').textContent = state.uploadedName ? `using: ${state.uploadedName}` : 'no file yet';
     renderBookmarks();
     renderBookmarkSettings();
+    syncDeviceSettings();
   };
 
   const openSettings = () => {
-    $('#settings').classList.add('open');
-    $('#settings').setAttribute('aria-hidden', 'false');
+    const panel = $('#settings');
+    panel.classList.add('open');
+    panel.style.opacity = '';
+    panel.setAttribute('aria-hidden', 'false');
     showOverlay();
     showSettingsTab(settingsTab);
     updatePoolInfo();
@@ -2082,7 +2980,12 @@
 
   const poolSignature = () => {
     if (state.source === 'safebooru') {
-      return `safebooru|${state.safebooruTags || ''}`;
+      return [
+        'safebooru',
+        state.safebooruTags || '',
+        state.filterSuggestive ? 1 : 0,
+        state.nsfw ? 1 : 0,
+      ].join('|');
     }
     if (state.source === 'reddit') {
       return [
@@ -2464,7 +3367,17 @@
   };
 
   const fetchSafebooruPool = async (forcePage = null) => {
-    const tags = String(state.safebooruTags || '').trim();
+    const rawTags = String(state.safebooruTags || '').trim();
+    let tags = rawTags;
+    if (state.filterSuggestive) {
+      const parts = rawTags ? rawTags.split(/\s+/) : [];
+      const hasRating = parts.some((tag) => /^-?rating:/i.test(tag));
+      const safeParts = hasRating ? parts : [...parts, 'rating:safe'];
+      const blockers = SAFE_BLOCK_TAGS.map((tag) => `-${tag}`);
+      tags = [...new Set([...safeParts, ...blockers])].join(' ');
+    } else if (!state.nsfw && !/(^|\s)-?rating:/i.test(rawTags)) {
+      tags = [rawTags, 'rating:safe'].filter(Boolean).join(' ');
+    }
     const pid = forcePage == null ? Math.floor(Math.random() * 8) : forcePage;
     const params = new URLSearchParams({
       page: 'dapi',
@@ -2501,6 +3414,10 @@
     for (const post of json) {
       if (!post) continue;
       if (post.rating && !['safe', 'general'].includes(post.rating)) continue;
+      if (state.filterSuggestive) {
+        const postTags = new Set(String(post.tags || '').toLowerCase().split(/\s+/).filter(Boolean));
+        if (SAFE_BLOCK_TAGS.some((tag) => postTags.has(tag))) continue;
+      }
       const src = post.file_url || post.sample_url || '';
       if (!src || !isHttpUrl(src) || seen.has(src)) continue;
       seen.add(src);
@@ -2633,38 +3550,630 @@
     toast('removed the upload');
   };
 
-  const exportSettings = () => {
-    const data = { version: 1, exportedAt: new Date().toISOString() };
-    for (const key of LIGHT_KEYS) data[key] = state[key];
+  const wallpaperExportUrl = () => {
+    if (state.source === 'upload' || state.source === 'none') return '';
+    if (state.source === 'url') return state.bgUrl || '';
+    return state.lastBg || '';
+  };
+
+  const normalizeImportedBookmarks = (list) => {
+    if (!Array.isArray(list)) return null;
+    return list
+      .map((bookmark, index) => {
+        if (!bookmark || typeof bookmark !== 'object') return null;
+        const url = bookmark.url;
+        if (typeof url !== 'string' || !url) return null;
+        return {
+          id: bookmark.id || `import-${Date.now()}-${index}`,
+          name: String(bookmark.name || bookmark.title || bookmark.label || bookmark.url),
+          url,
+          icon: bookmark.icon || '',
+        };
+      })
+      .filter(Boolean);
+  };
+
+  const toBonjourrEngine = (engine) => {
+    if (['ddg', 'google', 'bing', 'brave', 'startpage'].includes(engine)) return engine;
+    return 'default';
+  };
+
+  const fromBonjourrEngine = (engine) => {
+    if (['ddg', 'google', 'bing', 'brave', 'startpage'].includes(engine)) return engine;
+    return 'ddg';
+  };
+
+  const downloadJson = (data, filename) => {
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `eh-new-tab-settings-${new Date().toISOString().slice(0, 10)}.json`;
+    link.download = filename;
     link.style.display = 'none';
     document.body.append(link);
     link.click();
     link.remove();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
-    toast('settings exported');
   };
 
-  const importSettings = async (file) => {
-    if (!file) return;
+  const buildExportData = (format) => {
+    const exportedAt = new Date().toISOString();
+    const day = exportedAt.slice(0, 10);
+    const wallpaper = wallpaperExportUrl();
+    if (format === 'bonjourr') {
+      return {
+        filename: `bonjourr-settings-${day}.json`,
+        data: {
+          showall: false,
+          quicklinks: Boolean(state.showBookmarks),
+          time: true,
+          main: true,
+          pagegap: 1,
+          pagewidth: 1600,
+          linksrow: 1,
+          linkstyle: 'medium',
+          linknewtab: true,
+          linktitles: true,
+          linkbackgrounds: false,
+          linkgroups: { on: false, selected: '', groups: [], pinned: [], synced: [] },
+          textShadow: 0.2,
+          review: -1,
+          announcements: 'major',
+          css: state.customCss || '',
+          lang: '',
+          favicon: '',
+          tabtitle: '',
+          greeting: '',
+          dark: state.mode === 'dark' ? 'enable' : 'disable',
+          dateformat: state.clock24 ? 'eu' : 'us',
+          backgrounds: {
+            type: wallpaper ? 'urls' : 'color',
+            frequency: 'day',
+            fadein: 0,
+            bright: Math.max(0, Math.min(1, (100 - state.dim) / 100)),
+            blur: state.blur,
+            color: '#000000',
+            urls: wallpaper,
+            images: '',
+            videos: '',
+            mute: true,
+            queries: {},
+            texture: { type: 'none' },
+          },
+          clock: { ampm: !state.clock24, analog: false, seconds: Boolean(state.clockSeconds), timezone: '', size: 1, ampmlabel: false, worldclocks: false },
+          searchbar: { on: true, newtab: true, engine: toBonjourrEngine(state.engine), request: '', suggestions: false, placeholder: '' },
+          about: { browser: 'eh-new-tab', version: '1' },
+        },
+      };
+    }
+    if (format === 'tabliss') {
+      const links = Array.isArray(state.bookmarks) ? state.bookmarks : [];
+      const linkId = 'eh-new-tab-links';
+      const data = {
+        version: 3,
+        focus: false,
+        locale: 'en',
+        timeZone: null,
+        background: {
+          id: 'eh-new-tab-bg',
+          key: 'background/colour',
+          display: { blur: state.blur, luminosity: -(state.dim / 100) },
+        },
+        'data/eh-new-tab-bg': { colour: '#000000', ehNewTabWallpaper: wallpaper },
+        'widget/default-time': { id: 'default-time', key: 'widget/time', order: 0, display: { position: 'middleCentre' } },
+        'data/default-time': {
+          mode: 'digital',
+          hour12: !state.clock24,
+          showDate: true,
+          showMinutes: true,
+          showSeconds: Boolean(state.clockSeconds),
+          showDayPeriod: true,
+          timeZone: null,
+          name: '',
+        },
+        [`widget/${linkId}`]: { id: linkId, key: 'widget/links', order: 1, display: { position: 'topLeft' } },
+        [`data/${linkId}`]: {
+          columns: 1,
+          links: links.map((bookmark) => ({ url: bookmark.url, name: bookmark.name || '', icon: bookmark.icon || '' })),
+          visible: Boolean(state.showBookmarks),
+          linkOpenStyle: false,
+        },
+      };
+      return { filename: `tabliss-config-${day}.json`, data };
+    }
+    if (format === 'generic') {
+      return {
+        filename: `new-tab-settings-${day}.json`,
+        data: {
+          format: 'generic-new-tab',
+          version: 1,
+          exportedAt,
+          sourceExtension: 'Eh\'s New Tab',
+          wallpaper: { url: wallpaper, source: state.source === 'upload' ? 'upload' : state.source },
+          searchEngine: useBrowserSearch ? 'browser' : state.engine,
+          showBookmarks: Boolean(state.showBookmarks),
+          clock24: Boolean(state.clock24),
+          clockSeconds: Boolean(state.clockSeconds),
+          theme: state.theme,
+          mode: state.mode,
+          bookmarks: (Array.isArray(state.bookmarks) ? state.bookmarks : []).map((bookmark) => ({
+            title: bookmark.name || '',
+            url: bookmark.url,
+          })),
+        },
+      };
+    }
+    if (format === 'webbrain') {
+      const data = {
+        time: 'true',
+        greeting: 'false',
+        background: 'true',
+        searchBar: 'true',
+        zero: 'true',
+        blur: String(state.blur),
+        brightness: String(100 - state.dim),
+        customBackground: wallpaper || '',
+        backgroundAPI: 'custom',
+        searchEngine: useBrowserSearch ? 'default' : state.engine,
+        showSeconds: String(Boolean(state.clockSeconds)),
+        favouriteEnabled: 'true',
+        favourites: JSON.stringify((Array.isArray(state.bookmarks) ? state.bookmarks : []).map((bookmark) => ({
+          name: bookmark.name || '',
+          url: bookmark.url,
+        }))),
+        wbBackgroundsBackup: [],
+      };
+      return { filename: `webbrain_newtab_settings_backup_${day}.json`, data };
+    }
+    if (format === 'newtablite') {
+      const data = (Array.isArray(state.bookmarks) ? state.bookmarks : []).map((bookmark) => ({
+        name: bookmark.name || '',
+        url: bookmark.url,
+        icon: bookmark.icon || '',
+      }));
+      return { filename: `newtab-lite-links-${day}.json`, data };
+    }
+    if (format === 'minimal') {
+      const data = {
+        version: 1,
+        theme: { blur: state.blur, dim: state.dim, customCss: state.customCss || '' },
+        preferences: { showBookmarks: Boolean(state.showBookmarks), clock24: Boolean(state.clock24), showSeconds: Boolean(state.clockSeconds) },
+        shortcuts: (Array.isArray(state.bookmarks) ? state.bookmarks : []).map((bookmark) => ({
+          name: bookmark.name || '',
+          url: bookmark.url,
+        })),
+        background: wallpaper || '',
+      };
+      return { filename: `minimal-new-tab-settings-${day}.json`, data };
+    }
+    const data = { format: 'eh-new-tab', version: 1, exportedAt };
+    for (const key of LIGHT_KEYS) data[key] = state[key];
+    return { filename: `eh-new-tab-settings-${day}.json`, data };
+  };
+
+  const exportSettings = (formatOverride) => {
+    if (managedExportDisabled()) {
+      openManagedModal('AllowImportExport');
+      return false;
+    }
+    const format = formatOverride || $('#exportFormat')?.value || 'eh';
     try {
-      const data = JSON.parse(await file.text());
-      if (!data || typeof data !== 'object' || Array.isArray(data)) {
-        throw new Error('not a settings object');
+      const exported = buildExportData(format);
+      downloadJson(exported.data, exported.filename);
+      toast('settings exported');
+      return true;
+    } catch (error) {
+      console.warn('[mew tab]', error);
+      toast('backup failed, nothing was deleted');
+      return false;
+    }
+  };
+
+  const applyEhImport = (data) => {
+    for (const key of LIGHT_KEYS) {
+      if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
+      const value = data[key];
+      if (Array.isArray(state[key])) {
+        if (Array.isArray(value)) state[key] = value;
+      } else if (typeof value === typeof state[key]) {
+        state[key] = value;
       }
-      for (const key of LIGHT_KEYS) {
-        if (!Object.prototype.hasOwnProperty.call(data, key)) continue;
-        const value = data[key];
-        if (Array.isArray(state[key])) {
-          if (Array.isArray(value)) state[key] = value;
-        } else if (typeof value === typeof state[key]) {
-          state[key] = value;
+    }
+  };
+
+  const applyGenericImport = (data) => {
+    if (typeof data.clock24 === 'boolean') state.clock24 = data.clock24;
+    if (typeof data.clockSeconds === 'boolean') state.clockSeconds = data.clockSeconds;
+    if (typeof data.filterSuggestive === 'boolean') state.filterSuggestive = data.filterSuggestive;
+    if (typeof data.showBookmarks === 'boolean') state.showBookmarks = data.showBookmarks;
+    if (typeof data.theme === 'string' && ['eh', 'material2', 'custom'].includes(data.theme)) state.theme = data.theme;
+    if (typeof data.mode === 'string' && ['dark', 'light'].includes(data.mode)) state.mode = data.mode;
+    if (typeof data.searchEngine === 'string' && data.searchEngine !== 'browser' && getEngines().some((engine) => engine.id === data.searchEngine)) {
+      state.engine = data.searchEngine;
+    }
+    const url = data.wallpaper?.url;
+    if (typeof url === 'string' && url) {
+      state.source = 'url';
+      state.bgUrl = url;
+    }
+    const bookmarks = normalizeImportedBookmarks(data.bookmarks);
+    if (bookmarks) state.bookmarks = bookmarks;
+  };
+
+  const applyBonjourrImport = (data) => {
+    if (typeof data.quicklinks === 'boolean') state.showBookmarks = data.quicklinks;
+    if (typeof data.css === 'string') state.customCss = data.css;
+    if (typeof data.clock?.ampm === 'boolean') state.clock24 = !data.clock.ampm;
+    if (typeof data.clock?.seconds === 'boolean') state.clockSeconds = data.clock.seconds;
+    if (typeof data.dateformat === 'string') state.clock24 = data.dateformat !== 'us';
+    if (typeof data.dark === 'string') state.mode = data.dark === 'enable' || data.dark === 'dark' ? 'dark' : 'light';
+    if (typeof data.searchbar?.engine === 'string') state.engine = fromBonjourrEngine(data.searchbar.engine);
+    if (typeof data.backgrounds?.blur === 'number') state.blur = Math.max(0, Math.min(20, data.backgrounds.blur));
+    if (typeof data.backgrounds?.bright === 'number') state.dim = Math.max(0, Math.min(100, Math.round((1 - data.backgrounds.bright) * 100)));
+    const urls = data.backgrounds?.urls;
+    if (typeof urls === 'string' && urls) {
+      state.source = 'url';
+      state.bgUrl = urls.split(/[\s,]+/).filter(Boolean)[0] || urls;
+    }
+  };
+
+  const applyTablissImport = (data) => {
+    const time = data['data/default-time'];
+    if (typeof time?.hour12 === 'boolean') state.clock24 = !time.hour12;
+    if (typeof time?.showSeconds === 'boolean') state.clockSeconds = time.showSeconds;
+    if (typeof data.background?.display?.blur === 'number') state.blur = Math.max(0, Math.min(20, data.background.display.blur));
+    if (typeof data.background?.display?.luminosity === 'number') {
+      state.dim = Math.max(0, Math.min(100, Math.round(Math.abs(data.background.display.luminosity) * 100)));
+    }
+    const wallpaper = data['data/eh-new-tab-bg']?.ehNewTabWallpaper;
+    if (typeof wallpaper === 'string' && wallpaper) {
+      state.source = 'url';
+      state.bgUrl = wallpaper;
+    }
+    for (const [key, value] of Object.entries(data)) {
+      if (!key.startsWith('data/') || !value || typeof value !== 'object') continue;
+      const bookmarks = normalizeImportedBookmarks(value.links);
+      if (bookmarks) {
+        state.bookmarks = bookmarks;
+        if (typeof value.visible === 'boolean') state.showBookmarks = value.visible;
+        break;
+      }
+    }
+  };
+
+  const applyWebbrainImport = (data) => {
+    if (data.blur !== undefined) state.blur = Math.max(0, Math.min(20, Number(data.blur) || 0));
+    if (data.brightness !== undefined) state.dim = Math.max(0, Math.min(100, 100 - (Number(data.brightness) || 0)));
+    if (data.showSeconds !== undefined) state.clockSeconds = String(data.showSeconds) === 'true';
+    if (typeof data.timeformat === 'string') state.clock24 = data.timeformat !== 'twelvehour';
+    if (typeof data.searchEngine === 'string' && data.searchEngine !== 'default' && getEngines().some((engine) => engine.id === data.searchEngine)) {
+      state.engine = data.searchEngine;
+    }
+    const url = typeof data.customBackground === 'string' ? data.customBackground : '';
+    if (url) {
+      state.source = 'url';
+      state.bgUrl = url;
+    }
+    for (const source of [data.quicklinks, data.favourites]) {
+      if (source === undefined) continue;
+      try {
+        const parsed = Array.isArray(source) ? source : JSON.parse(typeof source === 'string' ? source : '[]');
+        const bookmarks = normalizeImportedBookmarks(parsed);
+        if (bookmarks) {
+          state.bookmarks = bookmarks;
+          break;
+        }
+      } catch {}
+    }
+  };
+
+  const applyNewTabLiteImport = (data) => {
+    const bookmarks = normalizeImportedBookmarks(data.links);
+    if (bookmarks) {
+      state.bookmarks = bookmarks;
+      state.showBookmarks = true;
+    }
+  };
+
+  const applyMinimalImport = (data) => {
+    if (typeof data.theme?.blur === 'number') state.blur = Math.max(0, Math.min(20, data.theme.blur));
+    if (typeof data.theme?.dim === 'number') state.dim = Math.max(0, Math.min(100, data.theme.dim));
+    if (typeof data.theme?.customCss === 'string') state.customCss = data.theme.customCss;
+    if (typeof data.preferences?.clock24 === 'boolean') state.clock24 = data.preferences.clock24;
+    if (typeof data.preferences?.showSeconds === 'boolean') state.clockSeconds = data.preferences.showSeconds;
+    if (typeof data.preferences?.showBookmarks === 'boolean') state.showBookmarks = data.preferences.showBookmarks;
+    const bookmarks = normalizeImportedBookmarks(data.shortcuts);
+    if (bookmarks) state.bookmarks = bookmarks;
+    if (typeof data.background === 'string' && data.background) {
+      state.source = 'url';
+      state.bgUrl = data.background;
+    }
+  };
+
+  const EH_STRONG_KEYS = [
+    'source', 'subreddit', 'query', 'sort', 'nsfw', 'filterSuggestive',
+    'redditClientId', 'useRedlib', 'redlibUrl', 'safebooruTags', 'bgUrl',
+    'dim', 'blur', 'doodles', 'muteDoodleMusic', 'doodleQuality', 'doodlePick',
+    'doodleDate', 'engine', 'customEngines', 'showBookmarks', 'addRecentBookmarks',
+    'bookmarkAlign', 'separateRecents', 'separateOrgBookmarks', 'bookmarks',
+    'hiddenRecentSites', 'clock24', 'clockSeconds', 'theme', 'mode',
+    'followSystemTheme', 'autoTimeTheme', 'searchPos', 'clockPos', 'heroPos',
+    'customCss', 'hideTopbar', 'shortcutsShown',
+    'quickGestures', 'showTouchDock', 'onboardingDone', 'onboardingDoodleSeen',
+    'onboardingManagedSeen',
+  ];
+
+  const detectImportFormat = (data) => {
+    if (data.format === 'newtablite' || Array.isArray(data.links)) return 'newtablite';
+    if (data.format === 'minimal' || (data.theme && data.preferences && data.shortcuts)) return 'minimal';
+    if (data.format === 'webbrain' || ('brightness' in data && 'blur' in data)) return 'webbrain';
+    if (data.format === 'bonjourr' || data.backgrounds || data.searchbar || (data.clock && typeof data.clock === 'object') || data.dateformat || data.linkgroups) return 'bonjourr';
+    if (data.format === 'tabliss' || (data.version === 3 && data.background && Object.keys(data).some((key) => key.startsWith('widget/')))) return 'tabliss';
+    if (data.format === 'generic-new-tab') return 'generic';
+    if (data.format === 'eh-new-tab') return 'eh';
+    if (EH_STRONG_KEYS.filter((key) => Object.prototype.hasOwnProperty.call(data, key)).length >= 4) return 'eh';
+    return 'generic';
+  };
+
+  const IMPORT_PROVIDERS = {
+    eh: { name: "Eh's New Tab" },
+    generic: { name: 'Generic new tab' },
+    bonjourr: { name: 'Bonjourr' },
+    tabliss: { name: 'Tabliss' },
+    webbrain: { name: 'Mue / WebBrain' },
+    newtablite: { name: 'New Tab Lite' },
+    minimal: { name: 'Minimal New Tab' },
+  };
+
+  const EH_SETTING_NAMES = {
+    source: 'wallpaper source',
+    subreddit: 'subreddit',
+    query: 'reddit query',
+    sort: 'reddit sort',
+    time: 'reddit time',
+    nsfw: 'reddit NSFW',
+    filterSuggestive: 'suggestive filter',
+    redditClientId: 'reddit client id',
+    useRedlib: 'use Redlib',
+    redlibUrl: 'Redlib URL',
+    safebooruTags: 'Safebooru tags',
+    bgUrl: 'wallpaper URL',
+    dim: 'dim',
+    blur: 'blur',
+    doodles: 'doodles',
+    muteDoodleMusic: 'mute doodle music',
+    doodleQuality: 'doodle quality',
+    doodlePick: 'doodle pick',
+    doodleDate: 'doodle date',
+    engine: 'search engine',
+    customEngines: 'custom search engines',
+    showBookmarks: 'bookmarks',
+    addRecentBookmarks: 'add recent bookmarks',
+    bookmarkAlign: 'bookmark alignment',
+    separateRecents: 'separate recents',
+    separateOrgBookmarks: 'separate organization bookmarks',
+    bookmarks: 'bookmarks',
+    hiddenRecentSites: 'hidden recent sites',
+    clock24: '24 hour format',
+    clockSeconds: 'show seconds',
+    theme: 'theme',
+    mode: 'color mode',
+    followSystemTheme: "follow system's theme",
+    autoTimeTheme: 'change from dark to light depending on the time',
+    searchPos: 'search position',
+    clockPos: 'clock position',
+    heroPos: 'box position',
+    customCss: 'custom css',
+    hideTopbar: 'hide top bar',
+    shortcutsShown: 'show shortcuts',
+    quickGestures: 'gesture shortcuts',
+    showTouchDock: 'show Touch Gestures',
+    onboardingDone: 'onboarding done',
+    onboardingDoodleSeen: 'seen doodle onboarding',
+    onboardingManagedSeen: 'seen managed onboarding',
+  };
+
+  const IMPORT_FIELD_NAMES = {
+    eh: EH_SETTING_NAMES,
+    generic: {
+      ...EH_SETTING_NAMES,
+      searchEngine: 'search engine',
+      'wallpaper.url': 'wallpaper URL',
+    },
+    bonjourr: {
+      quicklinks: 'Quick Links',
+      css: 'Custom CSS',
+      'clock.ampm': 'Clock 12/24 hour',
+      'clock.seconds': 'Clock seconds',
+      dateformat: 'Date format',
+      dark: 'Dark mode',
+      'searchbar.engine': 'Search engine',
+      'backgrounds.blur': 'Background blur',
+      'backgrounds.bright': 'Background brightness',
+      'backgrounds.urls': 'Background URLs',
+    },
+    tabliss: {
+      'data/default-time.hour12': 'Clock 12/24 hour',
+      'data/default-time.showSeconds': 'Clock seconds',
+      'background.display.blur': 'Background blur',
+      'background.display.luminosity': 'Background brightness',
+      'data/eh-new-tab-bg.ehNewTabWallpaper': 'Wallpaper URL',
+    },
+    webbrain: {
+      blur: 'Background blur',
+      brightness: 'Background brightness',
+      showSeconds: 'Clock seconds',
+      timeformat: 'Time format',
+      searchEngine: 'Search engine',
+      customBackground: 'Custom background',
+      quicklinks: 'Quick Links',
+      favourites: 'Favourites',
+      favourite: 'Favourite background',
+    },
+    newtablite: {
+      links: 'Links',
+    },
+    minimal: {
+      'theme.blur': 'Background blur',
+      'theme.dim': 'Background dim',
+      'theme.customCss': 'Custom CSS',
+      'preferences.clock24': '24 hour clock',
+      'preferences.showSeconds': 'Show seconds',
+      'preferences.showBookmarks': 'Show bookmarks',
+      shortcuts: 'Shortcuts',
+      background: 'Background',
+    },
+  };
+
+  const importFieldName = (format, key) => IMPORT_FIELD_NAMES[format]?.[key] || EH_SETTING_NAMES[key] || key;
+
+  const EH_PREVIEW_HIDDEN_KEYS = new Set([
+    'onboardingDone',
+    'onboardingDoodleSeen',
+    'onboardingManagedSeen',
+  ]);
+
+  const previewValue = (value) => {
+    if (typeof value === 'boolean') return value ? 'on' : 'off';
+    if (typeof value === 'string') return value ? (value.length > 80 ? 'applied' : value) : '(empty)';
+    if (typeof value === 'number') return String(value);
+    if (Array.isArray(value)) return `${value.length} item${value.length === 1 ? '' : 's'}`;
+    return 'applied';
+  };
+
+  const describeEhSetting = (key, value) => {
+    const name = EH_SETTING_NAMES[key] || key;
+    if (typeof value === 'boolean') {
+      return `${name} will be toggled from ${state[key] ? 'on' : 'off'} to ${value ? 'on' : 'off'}`;
+    }
+    if (key === 'customCss') return value ? 'a custom css will be applied' : 'custom css will be cleared';
+    if (Array.isArray(value)) {
+      const current = Array.isArray(state[key]) ? state[key].length : 0;
+      if (!value.length) return `${name} will be wiped (${current} item${current === 1 ? '' : 's'})`;
+      return `${name} will import ${value.length} item${value.length === 1 ? '' : 's'} and replace ${current}`;
+    }
+    return `${name} will go from ${previewValue(state[key])} to ${previewValue(value)}`;
+  };
+
+  const sameSetting = (before, after) => {
+    if (Array.isArray(before) || Array.isArray(after)) return JSON.stringify(before || []) === JSON.stringify(after || []);
+    if ((before && typeof before === 'object') || (after && typeof after === 'object')) return JSON.stringify(before) === JSON.stringify(after);
+    return before === after;
+  };
+
+  const describeImportMappings = (data, format) => {
+    const lines = [];
+    const has = (key) => Object.prototype.hasOwnProperty.call(data, key);
+    const pushIf = (condition, line) => {
+      if (condition) lines.push(line);
+    };
+    const line = (from, to, current, next, displayFrom) => `${displayFrom || importFieldName(format, from)} will be ${to} and will be turned from ${previewValue(current)} to ${previewValue(next)}`;
+    const parseList = (value) => {
+      if (Array.isArray(value)) return value;
+      if (typeof value === 'string') {
+        try {
+          const parsed = JSON.parse(value);
+          return Array.isArray(parsed) ? parsed : [];
+        } catch {
+          return [];
         }
       }
+      return [];
+    };
+    if (format === 'eh') {
+      for (const key of LIGHT_KEYS) {
+        if (EH_PREVIEW_HIDDEN_KEYS.has(key) || !has(key)) continue;
+        if (sameSetting(state[key], data[key])) continue;
+        lines.push(describeEhSetting(key, data[key]));
+      }
+      if (!lines.length) lines.push('nothing will change');
+      return lines;
+    }
+    if (format === 'generic') {
+      pushIf(typeof data.clock24 === 'boolean', line('clock24', '24 hour format', state.clock24, data.clock24));
+      pushIf(typeof data.clockSeconds === 'boolean', line('clockSeconds', 'show seconds', state.clockSeconds, data.clockSeconds));
+      pushIf(typeof data.filterSuggestive === 'boolean', line('filterSuggestive', 'suggestive filter', state.filterSuggestive, data.filterSuggestive));
+      pushIf(typeof data.showBookmarks === 'boolean', line('showBookmarks', 'bookmarks', state.showBookmarks, data.showBookmarks));
+      pushIf(typeof data.theme === 'string', line('theme', 'theme', state.theme, data.theme));
+      pushIf(typeof data.mode === 'string', line('mode', 'color mode', state.mode, data.mode));
+      pushIf(typeof data.searchEngine === 'string', line('searchEngine', 'search engine', state.engine, data.searchEngine));
+      pushIf(typeof data.wallpaper?.url === 'string', line('wallpaper.url', 'wallpaper', state.bgUrl, data.wallpaper.url));
+      pushIf(Array.isArray(data.bookmarks), line('bookmarks', 'bookmarks', state.bookmarks, data.bookmarks));
+      return lines;
+    }
+    if (format === 'bonjourr') {
+      pushIf(typeof data.quicklinks === 'boolean', line('quicklinks', 'bookmarks', state.showBookmarks, data.quicklinks));
+      pushIf(typeof data.css === 'string', line('css', 'custom css', state.customCss, data.css));
+      pushIf(typeof data.clock?.ampm === 'boolean', line('clock.ampm', '24 hour format', state.clock24, !data.clock.ampm));
+      pushIf(typeof data.clock?.seconds === 'boolean', line('clock.seconds', 'show seconds', state.clockSeconds, data.clock.seconds));
+      pushIf(typeof data.dateformat === 'string', line('dateformat', '24 hour format', state.clock24, data.dateformat !== 'us'));
+      pushIf(typeof data.dark === 'string', line('dark', 'color mode', state.mode, data.dark === 'dark' ? 'dark' : 'light'));
+      pushIf(typeof data.searchbar?.engine === 'string', line('searchbar.engine', 'search engine', state.engine, data.searchbar.engine));
+      pushIf(typeof data.backgrounds?.blur === 'number', line('backgrounds.blur', 'blur', state.blur, data.backgrounds.blur));
+      pushIf(typeof data.backgrounds?.bright === 'number', line('backgrounds.bright', 'dim', state.dim, data.backgrounds.bright));
+      pushIf(typeof data.backgrounds?.urls === 'string', line('backgrounds.urls', 'wallpaper', state.bgUrl, data.backgrounds.urls));
+      return lines;
+    }
+    if (format === 'tabliss') {
+      const linksKey = Object.keys(data).find((key) => key.startsWith('data/') && Array.isArray(data[key]?.links));
+      pushIf(typeof data['data/default-time']?.hour12 === 'boolean', line('data/default-time.hour12', '24 hour format', state.clock24, !data['data/default-time'].hour12));
+      pushIf(typeof data['data/default-time']?.showSeconds === 'boolean', line('data/default-time.showSeconds', 'show seconds', state.clockSeconds, data['data/default-time'].showSeconds));
+      pushIf(typeof data.background?.display?.blur === 'number', line('background.display.blur', 'blur', state.blur, data.background.display.blur));
+      pushIf(typeof data.background?.display?.luminosity === 'number', line('background.display.luminosity', 'dim', state.dim, Math.round(Math.abs(data.background.display.luminosity * 100))));
+      pushIf(Boolean(linksKey), line(`${linksKey}.links`, 'bookmarks', state.bookmarks, data[linksKey].links, 'Quick links'));
+      pushIf(typeof data['data/eh-new-tab-bg']?.ehNewTabWallpaper === 'string', line('data/eh-new-tab-bg.ehNewTabWallpaper', 'wallpaper', state.bgUrl, data['data/eh-new-tab-bg'].ehNewTabWallpaper));
+      return lines;
+    }
+    if (format === 'webbrain') {
+      pushIf(data.blur !== undefined, line('blur', 'blur', state.blur, data.blur));
+      pushIf(data.brightness !== undefined, line('brightness', 'dim', state.dim, data.brightness));
+      pushIf(data.showSeconds !== undefined, line('showSeconds', 'show seconds', state.clockSeconds, String(data.showSeconds) === 'true'));
+      pushIf(typeof data.timeformat === 'string', line('timeformat', '24 hour format', state.clock24, data.timeformat !== 'twelvehour'));
+      pushIf(typeof data.searchEngine === 'string', line('searchEngine', 'search engine', state.engine, data.searchEngine));
+      pushIf(typeof data.customBackground === 'string', line('customBackground', 'wallpaper', state.bgUrl, data.customBackground));
+      pushIf(has('quicklinks'), line('quicklinks', 'bookmarks', state.bookmarks, parseList(data.quicklinks)));
+      pushIf(has('favourites'), line('favourites', 'bookmarks', state.bookmarks, parseList(data.favourites)));
+      return lines;
+    }
+    if (format === 'newtablite') {
+      pushIf(Array.isArray(data.links), line('links', 'bookmarks', state.bookmarks, data.links));
+      return lines;
+    }
+    if (format === 'minimal') {
+      pushIf(typeof data.theme?.blur === 'number', line('theme.blur', 'blur', state.blur, data.theme.blur));
+      pushIf(typeof data.theme?.dim === 'number', line('theme.dim', 'dim', state.dim, data.theme.dim));
+      pushIf(typeof data.theme?.customCss === 'string', line('theme.customCss', 'custom css', state.customCss, data.theme.customCss));
+      pushIf(typeof data.preferences?.clock24 === 'boolean', line('preferences.clock24', '24 hour format', state.clock24, data.preferences.clock24));
+      pushIf(typeof data.preferences?.showSeconds === 'boolean', line('preferences.showSeconds', 'show seconds', state.clockSeconds, data.preferences.showSeconds));
+      pushIf(typeof data.preferences?.showBookmarks === 'boolean', line('preferences.showBookmarks', 'bookmarks', state.showBookmarks, data.preferences.showBookmarks));
+      pushIf(Array.isArray(data.shortcuts), line('shortcuts', 'bookmarks', state.bookmarks, data.shortcuts));
+      pushIf(typeof data.background === 'string', line('background', 'wallpaper', state.bgUrl, data.background));
+      return lines;
+    }
+    return lines;
+  };
+
+  const importSettings = async (file, options = {}) => {
+    if (managedImportDisabled()) {
+      openManagedModal('AllowImportExport');
+      return;
+    }
+    if (!file) return;
+    try {
+      const parsed = JSON.parse(await file.text());
+      const data = Array.isArray(parsed) ? { format: 'newtablite', links: parsed } : parsed;
+      if (!data || typeof data !== 'object') {
+        throw new Error('not a settings object');
+      }
+      const managedSnapshot = snapshotManagedValues();
+      const format = detectImportFormat(data);
+      if (format === 'eh') applyEhImport(data);
+      if (format === 'generic') applyGenericImport(data);
+      if (format === 'bonjourr') applyBonjourrImport(data);
+      if (format === 'tabliss') applyTablissImport(data);
+      if (format === 'webbrain') applyWebbrainImport(data);
+      if (format === 'newtablite') applyNewTabLiteImport(data);
+      if (format === 'minimal') applyMinimalImport(data);
       if (Array.isArray(state.customEngines)) {
         state.customEngines = state.customEngines.filter((engine) =>
           engine &&
@@ -2674,24 +4183,1100 @@
           typeof engine.url === 'string'
         );
       }
+      state.bookmarks = normalizeImportedBookmarks(state.bookmarks) || [];
+      const conflicts = managedImportConflicts(managedSnapshot);
+      if (conflicts.length) {
+        restoreManagedValues(managedSnapshot);
+        openManagedImportModal(conflicts);
+      }
+      if (options.fromOnboarding) {
+        state.onboardingDone = true;
+        markOnboardingSeen();
+      }
       applyTheme();
       syncUI();
       await saveLight();
-      toast('settings imported');
+      toast(`settings imported (${IMPORT_PROVIDERS[format]?.name || format})`);
       setTimeout(() => location.reload(), 650);
     } catch (error) {
       console.warn('[mew tab] import failed', error);
+      if (options.fromOnboarding) {
+        state.onboardingDone = true;
+        markOnboardingSeen();
+        await saveLight();
+      }
       toast('that json is not valid :c');
     }
   };
 
+  const hasActiveDoodle = () => Boolean(
+    state.doodles &&
+    (window.MEW_FORCE_DOODLE || window.MEW_SEASONAL?.getScripts?.(new Date())?.length)
+  );
+
+  let onboardingSteps = [];
+  let onboardingIndex = 0;
+  let pendingImportFile = null;
+  let pendingImportPlan = null;
+  let onboardingDoodleTimer = 0;
+  let onboardingSettingsOpen = false;
+  let onboardingCloneEl = null;
+  let onboardingEngineMenuEl = null;
+  let onboardingOpenedDock = false;
+  let onboardingHiddenSourceEl = null;
+  let onboardingSettingsAnimated = false;
+  let onboardingLifted = false;
+
+  const liftOnboardingOverlay = () => {
+    if (onboardingLifted || !isPhoneLike()) return;
+    const card = $('.onboarding-card');
+    const spotlight = $('#onboardingSpotlight');
+    if (card) document.body.append(card);
+    if (spotlight) document.body.append(spotlight);
+    onboardingLifted = true;
+  };
+
+  const restoreOnboardingOverlay = () => {
+    if (!onboardingLifted) return;
+    const modal = $('#onboardingModal');
+    const card = $('.onboarding-card');
+    const spotlight = $('#onboardingSpotlight');
+    if (modal && card) modal.append(card);
+    if (modal && spotlight) modal.insertBefore(spotlight, card || null);
+    onboardingLifted = false;
+  };
+
+  const restoreOnboardingSource = () => {
+    if (!onboardingHiddenSourceEl) return;
+    onboardingHiddenSourceEl.style.opacity = '';
+    onboardingHiddenSourceEl = null;
+  };
+
+  const isOnboardingVisible = (element) => {
+    if (!element || !element.getClientRects().length) return false;
+    const style = getComputedStyle(element);
+    return style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0';
+  };
+
+  const onboardingRangeRect = (selectors) => {
+    const rects = selectors
+      .map((selector) => document.querySelector(selector))
+      .filter((element) => element && element.getClientRects().length)
+      .map((element) => element.getBoundingClientRect());
+    if (rects.length < 2) return null;
+    const left = Math.min(...rects.map((rect) => rect.left));
+    const top = Math.min(...rects.map((rect) => rect.top));
+    const right = Math.max(...rects.map((rect) => rect.right));
+    const bottom = Math.max(...rects.map((rect) => rect.bottom));
+    return { left, top, width: right - left, height: bottom - top };
+  };
+
+  const doodleOnboardingSteps = () => [
+    {
+      key: 'doodle',
+      title: "Hey it's a doodle!",
+      body: "Do you know that apart from other new tab extensions, Eh's New Tab has a doodle system that adds stupid and silly stuff to your new tab (like similar to google doodles)?\n\nNo? now you know",
+    },
+    {
+      key: 'doodle-options',
+      title: 'And the doodle is configurable',
+      body: 'You can of course disable it if you don\'t like it or find boring\n\nYou can also change the quality depending on your computer & Disable music\n\nAnd of course, if you had the fun with a doodle why not picking it and having it there forever?',
+      settings: 'doodles',
+      focus: '#tab-doodles > section:first-child',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    },
+  ];
+
+  const ensureDoodleOnboardingSteps = () => {
+    if (!hasActiveDoodle() || onboardingSteps.some((step) => step.key === 'doodle')) return false;
+    const insertAt = onboardingSteps.findIndex((step) => step.key === 'migrate');
+    const target = insertAt < 0 ? onboardingSteps.length : insertAt;
+    onboardingSteps.splice(target, 0, ...doodleOnboardingSteps());
+    return true;
+  };
+
+  const managedOnboardingStep = () => ({
+    key: 'managed',
+    title: 'Hey, little notice',
+    body: managedNotice(),
+  });
+
+  const ensureManagedOnboardingSteps = () => {
+    if (!hasAnyManagedPolicy() || onboardingSteps.some((step) => step.key === 'managed')) return false;
+    const doodleIndex = onboardingSteps.findIndex((step) => step.key === 'doodle-options');
+    const bookmarkIndex = onboardingSteps.findIndex((step) => step.key === 'settings-bookmark-options');
+    const migrateIndex = onboardingSteps.findIndex((step) => step.key === 'migrate');
+    const insertAt = doodleIndex >= 0
+      ? doodleIndex + 1
+      : bookmarkIndex >= 0
+        ? bookmarkIndex + 1
+        : migrateIndex >= 0
+          ? migrateIndex
+          : onboardingSteps.length;
+    onboardingSteps.splice(insertAt, 0, managedOnboardingStep());
+    return true;
+  };
+
+  const activeDoodleSignature = () => {
+    if (!hasActiveDoodle()) return '';
+    if (window.MEW_FORCE_DOODLE) {
+      return `forced:${window.MEW_FORCE_DOODLE}:${state.doodleDate || window.MEW_FORCE_DATE || ''}`;
+    }
+    const scripts = window.MEW_SEASONAL?.getScripts?.(new Date()) || [];
+    return scripts.length ? `auto:${scripts.join(',')}` : '';
+  };
+
+  const managedSignature = () => {
+    const keys = Array.from(MANAGED_POLICY_KEYS)
+      .filter((key) => key !== 'OrgName' && hasManagedPolicy(key))
+      .sort();
+    if (!keys.length) return '';
+    return keys.map((key) => `${key}:${JSON.stringify(managedState[key])}`).join('|');
+  };
+
+  const markOnboardingSeen = () => {
+    state.onboardingDoodleSeen = activeDoodleSignature();
+    state.onboardingManagedSeen = managedSignature();
+  };
+
+  const buildFeatureOnboardingSteps = () => {
+    const steps = [];
+    if (activeDoodleSignature() && activeDoodleSignature() !== state.onboardingDoodleSeen) {
+      steps.push(...doodleOnboardingSteps());
+    }
+    if (managedSignature() && managedSignature() !== state.onboardingManagedSeen) {
+      steps.push(managedOnboardingStep());
+    }
+    return steps;
+  };
+
+  const openFeatureOnboarding = () => {
+    const modal = $('#onboardingModal');
+    if (!modal || !modal.hidden || managedState.SkipOnboarding === true) return;
+    if ($$('.modal:not([hidden])').length) return;
+    const steps = buildFeatureOnboardingSteps();
+    if (!steps.length) return;
+    onboardingSteps = steps;
+    onboardingIndex = 0;
+    onboardingSettingsOpen = false;
+    onboardingSettingsAnimated = false;
+    modal.hidden = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => modal.classList.add('show')));
+    renderOnboardingStep();
+  };
+
+
+  const buildOnboardingSteps = () => [
+    {
+      key: 'welcome',
+      title: 'Feel like at home',
+      body: "This is your new tab for now until you decide it's boring, so here is everything you need to know",
+    },
+    {
+      key: 'fetch',
+      title: 'The fetch button',
+      body: 'The fetch button will fetch wallpapers from reddit or safebooru, so you can have daily wallpapers, and we will cache them for you',
+      target: '#fetchWallpapers',
+      fallback: '#touchFetch',
+      clone: true,
+    },
+    {
+      key: 'shuffle',
+      title: 'The shuffle button',
+      body: 'This button, obviously shuffles between wallpapers so you see random ones',
+      target: '#shuffle',
+      fallback: '#touchShuffle',
+      clone: true,
+    },
+    {
+      key: 'search',
+      title: 'This is the clock and the search box',
+      body: `Self explanatory, which you can see the clock and date and search, ${
+        useBrowserSearch
+          ? "the search provider is managed by your browser's settings so searching uses your browser's settings"
+          : 'the search provider is custom, so you can search with DuckDuckGo by default, change it, or add your custom ones'
+      }`,
+      extra: useBrowserSearch ? '' : 'engines',
+      target: '.engine-wrap',
+      clone: true,
+      position: 'right',
+    },
+    {
+      key: 'settings',
+      title: 'This is settings',
+      body: 'Settings has a variety of stuff you can touch, but without explaining it all here are the things you can peek around',
+      settings: 'look',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    },
+    {
+      key: 'settings-background',
+      title: 'Background service',
+      body: 'This bit picks where wallpapers come from: reddit, safebooru, a URL or your own upload, switching it will fetch the wallpaper, and if you upload it will be cached forever locally',
+      settings: 'look',
+      focus: '.segmented[aria-label="background source"]',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    },
+    {
+      key: 'settings-look-more',
+      title: "Lookin'",
+      body: 'Changes the entire look and feel of the extension\n\nDim and blur change how strongly the wallpaper shows\nThe position buttons move the clock, search box and the whole box depending on the theme\nAnd you can toggle whether to use the 24 hour format or not',
+      settings: 'look',
+      focus: '#tab-look > section:nth-of-type(3)',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    },
+    {
+      key: 'settings-topbar',
+      title: 'Dislike the top bar?',
+      body: `You can hide the top bar here if you dislike it, but do not worry about it as we will show you ${
+        isPhoneLike() ? 'Touch Gestures' : 'Keyboard shortcuts'
+      } on how to get back!`,
+      settings: 'look',
+      focus: '#tab-look > section:nth-of-type(4)',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    },
+    {
+      key: 'settings-backup',
+      title: 'Backup and reset',
+      body: "If you dislike this extension or you are importing an Eh's New Tab setting from elsewhere, you can do so by exporting it* and importing it! (including some formats too)\n\n* This does not apply if you have an uploaded background from your device, however URL/wallpaper services will be kept",
+      settings: 'look',
+      focus: '#exportFormat',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    },
+    ...(useBrowserSearch ? [] : [{
+      key: 'settings-engine',
+      title: 'The search engines',
+      body: "This tab is where you change the search engine or add your own ones, the extension runs under its own search engine and doesn't use your browser settings",
+      settings: 'engine',
+      focus: '#engineSetting',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    }]),
+    {
+      key: 'bookmarks',
+      title: 'And this is your bookmarks',
+      body: 'Obviously this is your bookmarks to access your sites\n\nRecent sites will appear with a (recent) title which you can also bookmark to add it',
+      target: '#bookmarks',
+      clone: true,
+      position: 'top',
+    },
+    {
+      key: 'settings-bookmark-options',
+      title: 'You can configure those bookmarks',
+      body: 'Here you can show or hide bookmarks, turn recent sites into bookmarks, separate recents from the rest, change bookmark alignment, manage saved bookmarks, and reset any recent sites you hid',
+      settings: 'look',
+      focus: '#tab-look > section:nth-of-type(5)',
+      target: '#settings',
+      clone: true,
+      position: 'left-bottom',
+    },
+    {
+      key: 'migrate',
+      title: 'Coming from a new tab extension?',
+      body: 'If you come from a new tab extension before to try this out, click on Yes, otherwise if this is your first time, click No',
+      extra: 'migrate',
+    },
+    {
+      key: 'final',
+      title: 'Hope you enjoy it',
+      body: 'Hope you enjoy using the extension!!!! (probably)',
+    },
+  ];
+
+  const setOnboardingBody = (lines) => {
+    const body = $('#onboardingBody');
+    if (!body) return;
+    body.textContent = '';
+    for (const line of String(lines || '').split('\n')) {
+      const paragraph = document.createElement('p');
+      paragraph.className = 'onboarding-body';
+      paragraph.textContent = line;
+      body.append(paragraph);
+    }
+  };
+
+  const clearOnboardingEngineMenu = () => {
+    onboardingEngineMenuEl?.remove();
+    onboardingEngineMenuEl = null;
+  };
+
+  const openForcedEngineDropdown = () => {
+    clearOnboardingEngineMenu();
+    const select = $('#engine');
+    const anchor = $('.engine-wrap');
+    if (!select || !anchor || !isOnboardingVisible(anchor)) return;
+    const rect = anchor.getBoundingClientRect();
+    const menu = document.createElement('div');
+    menu.className = 'onboarding-engine-dropdown';
+    menu.setAttribute('role', 'listbox');
+    const options = Array.from(select.options);
+    const choose = (option) => {
+      select.value = option.value;
+      state.engine = option.value;
+      saveSoon();
+      syncUI();
+      menu.querySelectorAll('.onboarding-engine-option').forEach((button) => {
+        button.classList.toggle('active', button.dataset.engine === option.value);
+      });
+    };
+    for (const option of options) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = `onboarding-engine-option${option.value === select.value ? ' active' : ''}`;
+      button.dataset.engine = option.value;
+      button.textContent = option.textContent;
+      button.addEventListener('click', () => choose(option));
+      menu.append(button);
+    }
+    menu.style.minWidth = `${Math.max(190, rect.width)}px`;
+    menu.style.left = `${Math.max(8, rect.left)}px`;
+    menu.style.top = `${rect.bottom + 6 + 230 > window.innerHeight ? Math.max(8, rect.top - 236) : rect.bottom + 6}px`;
+    document.body.append(menu);
+    onboardingEngineMenuEl = menu;
+  };
+
+  const addOnboardingList = () => {
+    const extras = $('#onboardingExtras');
+    if (!extras) return;
+    const label = document.createElement('p');
+    label.className = 'onboarding-body';
+    label.textContent = 'We can import from:';
+    const list = document.createElement('ul');
+    for (const name of [
+      "Eh's New Tab",
+      'Bonjourr',
+      'Tabliss',
+      'Mue / WebBrain',
+      'New Tab Lite',
+      'Minimal New Tab',
+      'Generic new tab',
+    ]) {
+      const item = document.createElement('li');
+      item.textContent = name;
+      list.append(item);
+    }
+    const button = document.createElement('button');
+    button.className = 'btn';
+    button.type = 'button';
+    button.textContent = 'upload file';
+    button.addEventListener('click', () => $('#importSettingsFile')?.click());
+    extras.append(label, list, button);
+  };
+
+  const removeOnboardingImportPreview = () => {
+    onboardingSteps = onboardingSteps.filter((step) => step.key !== 'import-preview');
+  };
+
+  const ensureImportPreviewStep = (format) => {
+    removeOnboardingImportPreview();
+    const providerName = IMPORT_PROVIDERS[format]?.name || format;
+    const finalIndex = onboardingSteps.findIndex((step) => step.key === 'final');
+    const insertAt = finalIndex < 0 ? onboardingSteps.length : finalIndex;
+    onboardingSteps.splice(insertAt, 0, {
+      key: 'import-preview',
+      title: 'We are gonna apply these',
+      body: `We detected ${providerName} so the importing will be as follows:\nIf you think this is good click on "Import", otherwise click on "This isn't it"`,
+      extra: 'import-preview',
+    });
+  };
+
+  const prepareImportPreview = async (file) => {
+    const parsed = JSON.parse(await file.text());
+    const data = Array.isArray(parsed) ? { format: 'newtablite', links: parsed } : parsed;
+    if (!data || typeof data !== 'object') throw new Error('not a settings object');
+    const format = detectImportFormat(data);
+    pendingImportPlan = { file, data, format, mappings: describeImportMappings(data, format) };
+    pendingImportFile = file;
+    ensureImportPreviewStep(format);
+    onboardingIndex = onboardingSteps.findIndex((step) => step.key === 'import-preview');
+    renderOnboardingStep();
+  };
+
+  const addOnboardingImportPreview = () => {
+    const extras = $('#onboardingExtras');
+    if (!extras) return;
+    const plan = pendingImportPlan;
+    const list = document.createElement('ul');
+    const mappings = plan?.mappings || [];
+    if (!mappings.length) {
+      const item = document.createElement('li');
+      item.textContent = 'nothing recognized to map --> nothing';
+      list.append(item);
+    } else {
+      for (const mapping of mappings) {
+        const item = document.createElement('li');
+        item.textContent = mapping;
+        list.append(item);
+      }
+    }
+    const choices = document.createElement('div');
+    choices.className = 'onboarding-choices';
+    const importButton = document.createElement('button');
+    importButton.className = 'btn';
+    importButton.type = 'button';
+    importButton.textContent = 'Import';
+    importButton.addEventListener('click', () => {
+      if (managedImportDisabled()) {
+        openManagedModal('AllowImportExport');
+        return;
+      }
+      pendingImportFile = plan?.file || null;
+      pendingImportPlan = null;
+      removeOnboardingImportPreview();
+      const finalIndex = onboardingSteps.findIndex((step) => step.key === 'final');
+      onboardingIndex = finalIndex < 0 ? onboardingSteps.length - 1 : finalIndex;
+      renderOnboardingStep();
+    });
+    const cancelButton = document.createElement('button');
+    cancelButton.className = 'btn ghost';
+    cancelButton.type = 'button';
+    cancelButton.textContent = "This isn't it";
+    cancelButton.addEventListener('click', () => {
+      pendingImportPlan = null;
+      pendingImportFile = null;
+      removeOnboardingImportPreview();
+      const importIndex = onboardingSteps.findIndex((step) => step.key === 'import');
+      onboardingIndex = importIndex < 0 ? 0 : importIndex;
+      renderOnboardingStep();
+    });
+    choices.append(importButton, cancelButton);
+    extras.append(list, choices);
+  };
+
+  const addOnboardingMigrate = () => {
+    const extras = $('#onboardingExtras');
+    if (!extras) return;
+    const choices = document.createElement('div');
+    choices.className = 'onboarding-choices';
+    for (const [label, yes] of [['Yes', true], ['No', false]]) {
+      const button = document.createElement('button');
+      button.className = 'btn';
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', () => {
+        if (!yes) {
+          onboardingIndex = onboardingSteps.findIndex((step) => step.key === 'final');
+          renderOnboardingStep();
+          return;
+        }
+        if (!onboardingSteps.some((step) => step.key === 'import')) {
+          const finalIndex = onboardingSteps.findIndex((step) => step.key === 'final');
+          const insertAt = finalIndex < 0 ? onboardingSteps.length : finalIndex;
+          onboardingSteps.splice(insertAt, 0, {
+            key: 'import',
+            title: 'Shall we import?',
+            body: 'Pick a settings file from another new tab extension and we will import the things that feel supported',
+            extra: 'import',
+          });
+        }
+        onboardingIndex = onboardingSteps.findIndex((step) => step.key === 'import');
+        renderOnboardingStep();
+      });
+      choices.append(button);
+    }
+    extras.append(choices);
+  };
+
+  const closeOnboardingDock = () => {
+    if (!onboardingOpenedDock) return;
+    toggleTouchDock(false);
+    onboardingOpenedDock = false;
+  };
+
+  const clearOnboardingClone = () => {
+    document.querySelectorAll('.onboarding-clone').forEach((node) => node.remove());
+    document.querySelectorAll('.onboarding-engine-dropdown').forEach((node) => node.remove());
+    onboardingCloneEl = null;
+    onboardingEngineMenuEl = null;
+    restoreOnboardingSource();
+    closeOnboardingDock();
+  };
+
+  const moveOnboardingSpotlight = (step) => {
+    const ring = $('#onboardingSpotlight');
+    if (!ring) return;
+    if (step?.settings) restoreOnboardingSource();
+    else restoreOnboardingOverlay();
+    clearOnboardingClone();
+    let target = step?.target ? document.querySelector(step.target) : null;
+    if (!isOnboardingVisible(target) && step?.fallback) {
+      toggleTouchDock(true);
+      onboardingOpenedDock = true;
+      target = document.querySelector(step.fallback) || $('#touchDock');
+    }
+    const cloneIt = Boolean(step?.clone || onboardingOpenedDock);
+    if (!isOnboardingVisible(target)) {
+      ring.classList.remove('show');
+      ring.hidden = true;
+      return;
+    }
+    let ringTarget = target;
+    if (step?.settings && step.focus) {
+      const control = document.querySelector(step.focus);
+      if (isOnboardingVisible(control)) ringTarget = control;
+    }
+    const measured = target.getBoundingClientRect();
+    const measuredRing = (step?.settings && step.focusRange && onboardingRangeRect(step.focusRange))
+      || ringTarget.getBoundingClientRect();
+    if (step?.settings) {
+      restoreOnboardingSource();
+      liftOnboardingOverlay();
+      onboardingHiddenSourceEl = target;
+      target.style.opacity = '0';
+    } else {
+      restoreOnboardingOverlay();
+    }
+    const rect = step?.settings
+      ? { left: window.innerWidth - measured.width, top: 0, width: measured.width, height: measured.height }
+      : { left: measured.left, top: measured.top, width: measured.width, height: measured.height };
+    const ringRect = step?.settings
+      ? {
+          left: rect.left + (measuredRing.left - measured.left),
+          top: rect.top + (measuredRing.top - measured.top),
+          width: measuredRing.width,
+          height: measuredRing.height,
+        }
+      : rect;
+    const pad = 8;
+    if (cloneIt) {
+      const clone = target.cloneNode(true);
+      clone.removeAttribute('id');
+      clone.querySelectorAll('[id]').forEach((node) => {
+        node.dataset.onboardId = node.id;
+        node.removeAttribute('id');
+      });
+      clone.classList.add('onboarding-clone');
+      const animateClone = Boolean(step?.settings && !onboardingSettingsAnimated);
+      if (animateClone) {
+        clone.classList.add('animate-in');
+        onboardingSettingsAnimated = true;
+      }
+      clone.setAttribute('aria-hidden', 'true');
+      clone.style.visibility = 'visible';
+      clone.style.opacity = '1';
+      clone.style.left = `${rect.left}px`;
+      clone.style.top = `${rect.top}px`;
+      clone.style.width = `${rect.width}px`;
+      clone.style.height = `${rect.height}px`;
+      document.body.append(clone);
+      if (animateClone) requestAnimationFrame(() => clone.classList.add('in'));
+      onboardingCloneEl = clone;
+      if (!step?.settings) {
+        const syncStart = performance.now();
+        const syncClone = () => {
+          if (onboardingCloneEl !== clone) return;
+          const live = target.getBoundingClientRect();
+          clone.style.left = `${live.left}px`;
+          clone.style.top = `${live.top}px`;
+          clone.style.width = `${live.width}px`;
+          clone.style.height = `${live.height}px`;
+          if (performance.now() - syncStart < 250) requestAnimationFrame(syncClone);
+        };
+        requestAnimationFrame(syncClone);
+      }
+    }
+    ring.hidden = false;
+    ring.style.left = `${ringRect.left - pad}px`;
+    ring.style.top = `${ringRect.top - pad}px`;
+    ring.style.width = `${ringRect.width + pad * 2}px`;
+    ring.style.height = `${ringRect.height + pad * 2}px`;
+    if (step?.settings && step.focus) {
+      const control = document.querySelector(step.focus);
+      if (control && control.getClientRects().length) {
+        if (!control.hasAttribute('tabindex')) control.tabIndex = -1;
+        control.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        control.focus({ preventScroll: true });
+        if (onboardingCloneEl) {
+          for (const selector of step.focusRange || [step.focus]) {
+            const cloneSelector = selector.replace(/#([\w-]+)/g, '[data-onboard-id="$1"]');
+            onboardingCloneEl.querySelector(cloneSelector)?.classList.add('onboarding-clone-focus');
+          }
+        }
+        const followIndex = onboardingIndex;
+        const followStart = performance.now();
+        const followRing = () => {
+          if (onboardingIndex !== followIndex) return;
+          const panelNow = target.getBoundingClientRect();
+          const controlNow = (step.focusRange && onboardingRangeRect(step.focusRange)) || control.getBoundingClientRect();
+          if (onboardingCloneEl) onboardingCloneEl.scrollTop = target.scrollTop;
+          ring.style.left = `${rect.left + controlNow.left - panelNow.left - pad}px`;
+          ring.style.top = `${rect.top + controlNow.top - panelNow.top - pad}px`;
+          ring.style.width = `${controlNow.width + pad * 2}px`;
+          ring.style.height = `${controlNow.height + pad * 2}px`;
+          if (performance.now() - followStart < 700) requestAnimationFrame(followRing);
+        };
+        requestAnimationFrame(followRing);
+      }
+    }
+    ring.classList.remove('show');
+    void ring.offsetWidth;
+    requestAnimationFrame(() => ring.classList.add('show'));
+  };
+
+  const renderOnboardingStep = () => {
+    const modal = $('#onboardingModal');
+    if (!modal || modal.hidden) return;
+    const step = onboardingSteps[onboardingIndex];
+    if (!step) return;
+    const card = $('.onboarding-card');
+    if (card) {
+      card.classList.toggle('at-right', step.position === 'right');
+      card.classList.toggle('at-left', step.position === 'left');
+      card.classList.toggle('at-left-bottom', step.position === 'left-bottom');
+      card.classList.toggle('at-top', step.position === 'top');
+      card.classList.toggle('import-scroll', step.extra === 'import' || step.extra === 'import-preview');
+    }
+    if (onboardingSettingsOpen && !step.settings) {
+      closeSettings();
+      onboardingSettingsOpen = false;
+      restoreOnboardingSource();
+    }
+    if (step.settings) {
+      settingsTab = step.settings;
+      if (!onboardingSettingsOpen) {
+        openSettings();
+        onboardingSettingsOpen = true;
+      }
+      showSettingsTab(step.settings);
+    }
+    const title = $('#onboardingTitle');
+    if (title) title.textContent = step.title;
+    setOnboardingBody(step.key === 'final' && pendingImportFile
+      ? `${step.body}\nHit done to apply your import and refresh the tab`
+      : step.body);
+    const extras = $('#onboardingExtras');
+    if (extras) extras.textContent = '';
+    const progress = $('#onboardingProgress');
+    if (progress) {
+      progress.textContent = '';
+      onboardingSteps.forEach((_, index) => {
+        const dot = document.createElement('span');
+        dot.className = `onboarding-dot${index === onboardingIndex ? ' active' : ''}`;
+        progress.append(dot);
+      });
+    }
+    if (step.extra === 'migrate') addOnboardingMigrate();
+    if (step.extra === 'import') addOnboardingList();
+    if (step.extra === 'import-preview') addOnboardingImportPreview();
+    const skip = $('#onboardingSkip');
+    if (skip) skip.hidden = step.key !== 'welcome';
+    const back = $('#onboardingBack');
+    if (back) back.hidden = onboardingIndex === 0;
+    const next = $('#onboardingNext');
+    if (next) {
+      next.hidden = step.extra === 'migrate' || step.extra === 'import-preview';
+      next.textContent = step.extra === 'import'
+        ? 'done'
+        : step.action === 'settings'
+          ? 'open settings'
+          : onboardingIndex === onboardingSteps.length - 1
+            ? 'done'
+            : 'next';
+    }
+    $$('.onboarding-card .btn.onboarding-focus').forEach((button) => button.classList.remove('onboarding-focus'));
+    const focusTarget = next && !next.hidden ? next : $('#onboardingExtras .onboarding-choices .btn');
+    moveOnboardingSpotlight(step);
+    if (step.extra === 'engines') {
+      if (focusTarget) focusTarget.classList.add('onboarding-focus');
+      openForcedEngineDropdown();
+    } else if (focusTarget) {
+      focusTarget.focus({ preventScroll: true });
+    }
+  };
+
+  const finishOnboarding = (save = true) => {
+    const modal = $('#onboardingModal');
+    if (!modal || modal.hidden) return;
+    clearInterval(onboardingDoodleTimer);
+    onboardingDoodleTimer = 0;
+    clearOnboardingClone();
+    $$('.onboarding-card .btn.onboarding-focus').forEach((button) => button.classList.remove('onboarding-focus'));
+    $('.onboarding-card')?.classList.remove('at-right', 'at-left', 'at-left-bottom', 'at-top');
+    if (onboardingSettingsOpen) {
+      closeSettings();
+      onboardingSettingsOpen = false;
+    }
+    restoreOnboardingOverlay();
+    onboardingSettingsAnimated = false;
+    modal.classList.remove('show');
+    const spotlight = $('#onboardingSpotlight');
+    if (spotlight) {
+      spotlight.classList.remove('show');
+      setTimeout(() => { spotlight.hidden = true; }, 180);
+    }
+    setTimeout(() => { modal.hidden = true; }, 180);
+    if (save) {
+      state.onboardingDone = true;
+      markOnboardingSeen();
+      saveLight();
+    }
+  };
+
+  const openOnboarding = () => {
+    const modal = $('#onboardingModal');
+    if (!modal || state.onboardingDone) return;
+    onboardingSteps = buildOnboardingSteps();
+    onboardingIndex = 0;
+    onboardingSettingsOpen = false;
+    onboardingSettingsAnimated = false;
+    ensureDoodleOnboardingSteps();
+    ensureManagedOnboardingSteps();
+    modal.hidden = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => modal.classList.add('show')));
+    renderOnboardingStep();
+    clearInterval(onboardingDoodleTimer);
+    onboardingDoodleTimer = setInterval(() => {
+      if (ensureDoodleOnboardingSteps() || ensureManagedOnboardingSteps()) renderOnboardingStep();
+    }, 1000);
+  };
+
+  const openManagedModal = (policyName = '') => {
+    const modal = $('#managedModal');
+    if (!modal) return;
+    const label = managedOrgLabel();
+    const title = $('#managedModalTitle');
+    const body = $('#managedModalBody');
+    if (title) title.textContent = `Managed by ${label}`;
+    if (body) {
+      body.textContent = policyName === 'BookmarksList'
+        ? `Bookmarks are managed by ${label}, so they cannot be changed here`
+        : `This setting is managed by ${label}, so it cannot be changed here`;
+    }
+    modal.hidden = false;
+    void modal.offsetWidth;
+    requestAnimationFrame(() => modal.classList.add('show'));
+  };
+
+  const closeManagedModal = () => {
+    const modal = $('#managedModal');
+    if (!modal || modal.hidden) return;
+    modal.classList.remove('show');
+    setTimeout(() => { modal.hidden = true; }, 180);
+  };
+
+  const managedTarget = (event) => event.target instanceof Element
+    ? event.target.closest('[data-managed-policy]')
+    : null;
+
+  const managedClickGuard = (event) => {
+    const target = managedTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    openManagedModal(target.dataset.managedPolicy || '');
+  };
+
+  const managedPointerGuard = (event) => {
+    const target = managedTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    openManagedModal(target.dataset.managedPolicy || '');
+  };
+
+  const managedKeyGuard = (event) => {
+    if (event.key === 'Tab' || event.key === 'Escape') return;
+    const target = document.activeElement instanceof Element
+      ? document.activeElement.closest('[data-managed-policy]')
+      : null;
+    if (!target) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.key === 'Enter' || event.key === ' ' || event.key.startsWith('Arrow')) {
+      openManagedModal(target.dataset.managedPolicy || '');
+    }
+  };
+
+  const managedChangeGuard = (event) => {
+    const target = managedTarget(event);
+    if (!target) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    reapplyManagedSettings();
+    syncUI();
+    openManagedModal(target.dataset.managedPolicy || '');
+  };
+
+  document.addEventListener('pointerdown', managedPointerGuard, true);
+  document.addEventListener('mousedown', managedPointerGuard, true);
+  document.addEventListener('click', managedClickGuard, true);
+  document.addEventListener('keydown', managedKeyGuard, true);
+  document.addEventListener('change', managedChangeGuard, true);
+  document.addEventListener('input', managedChangeGuard, true);
+
+  const RESET_THEME_VARS = [
+    '--font-syne', '--font-mono', '--font-body', '--font-display',
+    '--bg', '--bg-alt', '--border', '--border-hi', '--text', '--text-muted', '--text-dim',
+    '--pink', '--pink-mid', '--blue', '--blue-alt', '--mint', '--mint-dim',
+    '--purple', '--yellow', '--cream', '--grey', '--amber',
+    '--radius', '--radius-sm', '--scrim-rgb', '--dim', '--blur',
+    '--date-color', '--date-accent', '--date-chip-rgb',
+    '--panel', '--panel-strong', '--shadow',
+  ];
+
+  const RESET_THEME_PROPS = [
+    'color', 'background-color', 'background-image', 'background-position',
+    'background-size', 'background-repeat', 'background-clip', 'background-origin',
+    'border-color', 'border-top-color', 'border-right-color', 'border-bottom-color',
+    'border-left-color', 'border-width', 'border-style', 'border-radius',
+    'box-shadow', 'font-family', 'font-size', 'font-weight', 'font-style',
+    'font-stretch', 'font-feature-settings', 'font-kerning', 'font-variant',
+    'letter-spacing', 'word-spacing', 'line-height', 'text-transform',
+    'text-decoration-line', 'text-decoration-color', 'text-shadow',
+    'width', 'min-width', 'max-width', 'height', 'min-height', 'max-height',
+    'box-sizing', 'padding', 'padding-top', 'padding-right', 'padding-bottom',
+    'padding-left', 'margin', 'margin-top', 'margin-right', 'margin-bottom',
+    'margin-left', 'gap', 'row-gap', 'column-gap', 'justify-content', 'align-items',
+    'align-self', 'flex', 'flex-grow', 'flex-shrink', 'flex-basis',
+    'filter', 'backdrop-filter', 'caret-color', 'accent-color',
+  ];
+
+  let resetFrozenStyles = [];
+  let rebootFrozenStyles = [];
+  let frozenFontStyle = null;
+
+  const unfreezeTheme = (stored) => {
+    for (const { el, original } of stored) {
+      if (original) el.setAttribute('style', original);
+      else el.removeAttribute('style');
+    }
+    return [];
+  };
+
+  const freezeTheme = (root, stored) => {
+    const previous = unfreezeTheme(stored);
+    if (!root) return previous;
+    const elements = [root, ...root.querySelectorAll('*')];
+    const originals = elements.map((el) => ({ el, original: el.getAttribute('style') || '' }));
+    const rootStyle = getComputedStyle(document.documentElement);
+    for (const name of RESET_THEME_VARS) {
+      const value = rootStyle.getPropertyValue(name).trim();
+      if (value) root.style.setProperty(name, value, 'important');
+    }
+    const colorScheme = rootStyle.getPropertyValue('color-scheme').trim();
+    if (colorScheme) root.style.setProperty('color-scheme', colorScheme, 'important');
+    for (const { el } of originals) {
+      const computed = getComputedStyle(el);
+      for (const prop of RESET_THEME_PROPS) {
+        const value = computed.getPropertyValue(prop);
+        if (value) el.style.setProperty(prop, value, 'important');
+      }
+    }
+    return originals;
+  };
+
+  const FREEZE_AT_RULES = [
+    '@import', '@font-face', '@font-palette-values', '@counter-style',
+    '@property', '@color-profile', '@keyframes', '@-webkit-keyframes',
+  ];
+
+  const collectFrozenAtRules = (css) => {
+    const rules = [];
+    let cursor = 0;
+    while (cursor < css.length) {
+      const start = css.indexOf('@', cursor);
+      if (start < 0) break;
+      const nameMatch = /^@[a-z-]+/i.exec(css.slice(start));
+      const name = nameMatch ? nameMatch[0].toLowerCase() : '';
+      if (!FREEZE_AT_RULES.includes(name)) {
+        cursor = start + 1;
+        continue;
+      }
+      let end = start;
+      let depth = 0;
+      let inBlock = false;
+      for (; end < css.length; end += 1) {
+        const char = css[end];
+        if (char === '{') {
+          depth += 1;
+          inBlock = true;
+        } else if (char === '}') {
+          depth -= 1;
+          if (inBlock && depth === 0) {
+            end += 1;
+            break;
+          }
+        } else if (!inBlock && char === ';') {
+          end += 1;
+          break;
+        }
+      }
+      const rule = css.slice(start, end).trim();
+      if (rule) rules.push(rule);
+      cursor = Math.max(end, start + 1);
+    }
+    return rules;
+  };
+
+  const freezeCustomFonts = () => {
+    frozenFontStyle?.remove();
+    frozenFontStyle = null;
+    const customCss = document.getElementById('customStyle')?.textContent || '';
+    const rules = collectFrozenAtRules(customCss);
+    if (!rules.length) return;
+    frozenFontStyle = document.createElement('style');
+    frozenFontStyle.id = 'frozenThemeFonts';
+    frozenFontStyle.textContent = rules.join('\n');
+    document.head.append(frozenFontStyle);
+  };
+
+  const openResetModal = () => {
+    if (managedCanDelete === false) {
+      openManagedModal('CanDeleteSettings');
+      return;
+    }
+    const modal = $('#resetModal');
+    if (!modal) return;
+    modal.hidden = false;
+    void modal.offsetWidth;
+    resetFrozenStyles = freezeTheme(modal, resetFrozenStyles);
+    requestAnimationFrame(() => modal.classList.add('show'));
+  };
+
+  const closeResetModal = () => {
+    const modal = $('#resetModal');
+    if (!modal || modal.hidden) return;
+    modal.classList.remove('show');
+    setTimeout(() => { modal.hidden = true; }, 180);
+  };
+
+  const fadeOutDoodleAudio = (duration = 6000) => {
+    const sounds = Array.from(activeAudio).filter((audio) => !audio.paused && audio.volume > 0);
+    if (!sounds.length) return;
+    const volumes = sounds.map((audio) => audio.volume);
+    const startedAt = performance.now();
+    const step = (now) => {
+      const progress = Math.min(1, (now - startedAt) / duration);
+      const left = 1 - progress * progress * (3 - 2 * progress);
+      sounds.forEach((audio, index) => { audio.volume = Math.max(0, volumes[index] * left); });
+      if (progress < 1) {
+        requestAnimationFrame(step);
+      } else {
+        sounds.forEach((audio) => {
+          audio.pause();
+          audio.currentTime = 0;
+          activeAudio.delete(audio);
+        });
+      }
+    };
+    requestAnimationFrame(step);
+  };
+
+  const startReboot = () => {
+    const overlay = $('#rebootOverlay');
+    const count = $('#rebootCountdown');
+    const unit = $('#rebootUnit');
+    if (!overlay || !count) return;
+    let remaining = 10;
+    const renderCountdown = () => {
+      const shown = Math.max(0, remaining);
+      count.textContent = String(shown);
+      if (unit) unit.textContent = shown === 1 ? 'second' : 'seconds';
+    };
+    renderCountdown();
+    freezeCustomFonts();
+    rebootFrozenStyles = freezeTheme(overlay, rebootFrozenStyles);
+    overlay.hidden = false;
+    const timer = setInterval(() => {
+      remaining -= 1;
+      renderCountdown();
+      if (remaining <= 0) {
+        clearInterval(timer);
+        location.reload();
+      }
+    }, 1000);
+    $('#rebootNow')?.addEventListener('click', () => {
+      clearInterval(timer);
+      location.reload();
+    }, { once: true });
+  };
+
+  const applyResetAfterFade = () => new Promise((resolve) => {
+    const overlay = $('#rebootOverlay');
+    if (!overlay) {
+      resolve();
+      return;
+    }
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      overlay.removeEventListener('animationend', finish);
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(finish, 450);
+    overlay.addEventListener('animationend', finish, { once: true });
+  });
+
+  const performReset = async () => {
+    if (managedCanDelete === false) {
+      openManagedModal('CanDeleteSettings');
+      return;
+    }
+    if ($('#backupBeforeReset')?.checked && !exportSettings('eh')) return;
+    fadeOutDoodleAudio();
+    closeResetModal();
+    startReboot();
+    await applyResetAfterFade();
+    closeSettings();
+    finishOnboarding(false);
+    await ext.storage.local.clear();
+    state = { ...DEFAULTS };
+    reapplyManagedSettings();
+    applyAppearance();
+    applyTheme();
+    syncUI();
+  };
+
+  const scheduleIdle = (task) => new Promise((resolve) => {
+    const run = async () => {
+      try {
+        await task();
+      } catch {}
+      resolve();
+    };
+    if (window.requestIdleCallback) window.requestIdleCallback(run, { timeout: 1500 });
+    else setTimeout(run, 0);
+  });
+
   const boot = async () => {
     state = await loadState();
-    if (state.useRedlib && normalizeRedlibUrl(state.redlibUrl)) {
+    if (!redlibLocked() && state.useRedlib && normalizeRedlibUrl(state.redlibUrl)) {
       installUserAgentRule(normalizeRedlibUrl(state.redlibUrl));
     }
     applyAppearance();
     applyTheme();
+    const schemeQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+    if (schemeQuery) {
+      const onSchemeChange = () => {
+        if (state.followSystemTheme) applyTheme();
+      };
+      if (schemeQuery.addEventListener) schemeQuery.addEventListener('change', onSchemeChange);
+      else if (schemeQuery.addListener) schemeQuery.addListener(onSchemeChange);
+    }
+    setInterval(() => {
+      if (state.autoTimeTheme) applyTheme();
+    }, 60000);
+    renderClockTick();
+    setInterval(() => {
+      renderClockTick();
+      syncDoodleDock();
+      if (state.onboardingDone) openFeatureOnboarding();
+    }, 1000);
+    const bgReady = scheduleIdle(() => resolveBackground({ silent: true }));
     window.addEventListener('resize', queueDateTone);
     if (document.fonts?.ready?.then) document.fonts.ready.then(queueDateTone).catch(() => {});
     const quality = ['low', 'normal', 'full'].includes(state.doodleQuality) ? state.doodleQuality : 'full';
@@ -2700,23 +5285,34 @@
     window.MEW_LOW_END = quality === 'low';
     window.MEW_MID_END = quality === 'normal';
     startSeasonalDoodles();
+    syncDoodleDock();
     if (!Array.isArray(state.bookmarks)) state.bookmarks = [];
-    await loadFaviconCache();
+    loadFaviconCache().catch(() => {});
     setupSearch();
     setupSettings();
     setupBookmarks();
+    setupBookmarkHold();
     setupShortcuts();
+    setupTouchDock();
+    setupGestures();
     setupShuffle();
-    await refreshRecentSites();
-    renderClockTick();
-    setInterval(renderClockTick, 1000);
+    for (const query of [phoneQuery, coarseQuery, anyCoarseQuery, noHoverQuery]) {
+      query?.addEventListener?.('change', syncDeviceSettings);
+    }
+    const recentReady = scheduleIdle(() => refreshRecentSites());
     populateDoodlePick();
     populateDoodleDates();
+    applyAboutInfo();
     showSettingsTab(settingsTab);
+
     syncUI();
     updatePoolInfo();
     document.body.classList.add('fallback');
-    await resolveBackground({ silent: true });
+    setTimeout(() => {
+      if (state.onboardingDone) openFeatureOnboarding();
+      else openOnboarding();
+    }, 350);
+    await Promise.allSettled([bgReady, recentReady]);
   };
 
   boot();

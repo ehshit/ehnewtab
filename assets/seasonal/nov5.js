@@ -94,6 +94,7 @@
       clearTimeout(_xmasResizeTimer);
       _xmasResizeTimer = setTimeout(build, 80);
     });
+    window.addEventListener('mew-layout-change', build);
   }
 
   function initSnow() {

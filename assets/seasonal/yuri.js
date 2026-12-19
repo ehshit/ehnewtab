@@ -49,7 +49,7 @@
         left: 50%;
         top: 50%;
         opacity: 0;
-        color: #ff8fb1;
+        color: var(--pink-mid, #ff8fb1);
         font-family: var(--font-mono, monospace);
         font-size: 18px;
         line-height: 1;

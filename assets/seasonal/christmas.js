@@ -26,6 +26,8 @@
 
   let _xmasResizeTimer = null;
   let _xmasResizeBound = false;
+  let _hatClockObserver = null;
+  let _hatWaitObserver = null;
 
   function initLights() {
     if (LOW_END) return;
@@ -112,6 +114,7 @@
       clearTimeout(_xmasResizeTimer);
       _xmasResizeTimer = setTimeout(build, 80);
     });
+    window.addEventListener('mew-layout-change', build);
   }
 
   let _snowMusic = null;
@@ -146,11 +149,10 @@
     document.head.appendChild(script);
   }
 
-  function triggerNewYear(strip) {
+  function triggerNewYear(strip, year) {
     if (_snowMusic) { _snowMusic.pause(); _snowMusic.currentTime = 0; }
 
     const sfx = new Audio(BASE + 'happynewyear.mp3');
-    const year = new Date().getFullYear() + 1;
     localStorage.setItem('ny_celebrated', String(year));
 
     const overlay = document.createElement('div');
@@ -208,7 +210,7 @@
     Object.assign(strip.style, {
       display: 'flex', alignItems: 'center', justifyContent: 'center',
       gap: '0.75rem', marginTop: '1.25rem', fontFamily: 'monospace',
-      fontSize: '0.95rem', color: 'rgba(255,255,255,0.55)', width: '100%',
+      fontSize: '0.95rem', color: 'var(--date-color, var(--text-dim))', width: '100%',
     });
     if (installBox) installBox.after(strip);
     else if (search) search.insertAdjacentElement('afterend', strip);
@@ -230,7 +232,7 @@
       let fired = false;
       function tick() {
         const diff = target - (window.MEW_NOW ? window.MEW_NOW() : new Date());
-        if (diff <= 0) { if (!fired) { fired = true; clock.textContent = _t('christmas.zero', null, '🎉 00:00:00'); triggerNewYear(strip); } return; }
+        if (diff <= 0) { if (!fired) { fired = true; clock.textContent = _t('christmas.zero', null, '🎉 00:00:00'); triggerNewYear(strip, target.getFullYear()); } return; }
         const h = Math.floor(diff / 3600000), m = Math.floor((diff % 3600000) / 60000), s = Math.floor((diff % 60000) / 1000);
         clock.textContent = '🎄 ' + String(h).padStart(2,'0') + ':' + String(m).padStart(2,'0') + ':' + String(s).padStart(2,'0');
         setTimeout(tick, LOW_END ? 1000 : 500);
@@ -316,30 +318,68 @@ function initTree() {
     block.appendChild(img);
 
     function positionHat() {
-      const hour = document.querySelector('.clock .hour');
-      if (!hour) return;
+      const hour = document.querySelector('.clock .hour') || document.querySelector('.clock');
+      if (!hour) return false;
       const blockRect = block.getBoundingClientRect();
       const hourRect = hour.getBoundingClientRect();
       const style = getComputedStyle(hour);
-      const fontSize = parseFloat(style.fontSize) || hourRect.height;
-      const lineHeight = style.lineHeight === 'normal' ? fontSize * 1.2 : parseFloat(style.lineHeight);
-      const glyphTop = hourRect.top + Math.max(0, (lineHeight - fontSize) * 0.5 + fontSize * 0.91);
+      const fontSize = parseFloat(style.fontSize) || hourRect.height || 60;
+      const lineHeight = style.lineHeight === 'normal' ? fontSize * 1.2 : (parseFloat(style.lineHeight) || fontSize * 1.2);
       const letterSpacing = parseFloat(style.letterSpacing) || 0;
       const bias = letterSpacing < 0 ? letterSpacing * 0.25 : 0;
       let centerX = hourRect.left - blockRect.left + hourRect.width / 2 + bias;
-      const text = hour.firstChild;
-      if (text && text.nodeType === Node.TEXT_NODE && text.textContent.length > 1) {
-        const range = document.createRange();
-        range.setStart(text, 0);
-        range.setEnd(text, 1);
-        const digitRect = range.getBoundingClientRect();
-        if (digitRect.width > 0) {
-          centerX = digitRect.left - blockRect.left + digitRect.width / 2;
+      let glyphTop = hourRect.top + Math.max(0, (lineHeight - fontSize) * 0.5 + fontSize * 0.91);
+      let customAnchor = false;
+      const hatW = Math.round(Math.max(fontSize * 0.86, 40));
+      const walker = document.createTreeWalker(hour, NodeFilter.SHOW_TEXT);
+      let text = null;
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.textContent && node.textContent.trim()) {
+          text = node;
+          break;
         }
       }
-      centerX -= fontSize * 0.15;
-      const hatW = Math.round(Math.max(fontSize * 0.86, 40));
-      const brimGap = hatW * (29 / 512);
+      if (text) {
+        const char = Array.from(text.textContent).find((item) => item.trim()) || '0';
+        const index = Math.max(0, text.textContent.indexOf(char));
+        const range = document.createRange();
+        range.setStart(text, index);
+        range.setEnd(text, index + 1);
+        const digitRect = range.getBoundingClientRect();
+        if (digitRect.width > 0) {
+          const customCssActive = document.documentElement.dataset.theme === 'custom'
+            && Boolean((document.getElementById('customStyle')?.textContent || '').trim());
+          if (customCssActive) {
+            customAnchor = true;
+            centerX = digitRect.left - blockRect.left + digitRect.width / 2;
+            glyphTop = digitRect.top;
+            const context = document.createElement('canvas').getContext('2d');
+            if (context) {
+              context.font = `${style.fontStyle} ${style.fontWeight} ${fontSize}px ${style.fontFamily}`;
+              const metrics = context.measureText(char);
+              const fontAscent = metrics.fontBoundingBoxAscent || fontSize * 0.8;
+              const fontDescent = metrics.fontBoundingBoxDescent || fontSize * 0.2;
+              const actualAscent = metrics.actualBoundingBoxAscent || fontAscent * 0.86;
+              const actualLeft = metrics.actualBoundingBoxLeft || 0;
+              const actualRight = metrics.actualBoundingBoxRight || metrics.width || fontSize * 0.6;
+              const advance = (metrics.width || fontSize * 0.6) + letterSpacing;
+              const scaleX = advance > 0 ? Math.max(0.25, Math.min(4, digitRect.width / advance)) : 1;
+              const fontHeight = fontAscent + fontDescent;
+              const scaleY = fontHeight > 0 ? Math.max(0.25, Math.min(4, digitRect.height / fontHeight)) : 1;
+              const inkLeft = digitRect.left - actualLeft * scaleX;
+              const inkRight = digitRect.left + actualRight * scaleX;
+              const baseline = digitRect.top + fontAscent * scaleY;
+              const inkTop = baseline - actualAscent * scaleY;
+              centerX = (inkLeft + inkRight) / 2 - blockRect.left;
+              if (inkTop > hourRect.top - fontSize * scaleY && inkTop < hourRect.bottom + fontSize * scaleY) glyphTop = inkTop;
+            }
+          } else {
+            centerX = digitRect.left - blockRect.left + digitRect.width / 2 - fontSize * 0.15;
+          }
+        }
+      }
+      const brimGap = customAnchor ? 0 : hatW * (29 / 512);
       let top = glyphTop - blockRect.top + brimGap;
       if (document.documentElement.dataset.theme === 'material2') {
         const shell = document.querySelector('.shell');
@@ -352,16 +392,35 @@ function initTree() {
       img.style.width = hatW + 'px';
       img.style.left = centerX + 'px';
       img.style.top = top + 'px';
-      img.style.transform = 'translate(-50%, -100%)';
+      img.style.transform = customAnchor ? 'translate(-74.3%, -49%)' : 'translate(-50%, -100%)';
+      return true;
     }
 
     const clockEl = document.querySelector('.clock');
-    if (clockEl && QUALITY === 'full') {
-      const observer = new MutationObserver(positionHat);
-      observer.observe(clockEl, { childList: true, subtree: false });
-      window.addEventListener('resize', positionHat);
+    window.addEventListener('resize', positionHat);
+    window.addEventListener('mew-layout-change', () => requestAnimationFrame(positionHat));
+    if (document.fonts?.ready?.then) {
+      document.fonts.ready.then(() => requestAnimationFrame(positionHat)).catch(() => {});
     }
-    if (img.complete) positionHat();
+    const watchClock = () => {
+      if (!clockEl) return;
+      if (QUALITY === 'full') {
+        if (!_hatClockObserver) {
+          _hatClockObserver = new MutationObserver(positionHat);
+          _hatClockObserver.observe(clockEl, { childList: true, subtree: true });
+        }
+      } else if (!positionHat() && !_hatWaitObserver) {
+        _hatWaitObserver = new MutationObserver(() => {
+          if (positionHat()) {
+            _hatWaitObserver.disconnect();
+            _hatWaitObserver = null;
+          }
+        });
+        _hatWaitObserver.observe(clockEl, { childList: true, subtree: true });
+      }
+    };
+    img.addEventListener('load', watchClock, { once: true });
+    if (img.complete) watchClock();
   }
 
   function run(d) {

@@ -1,7 +1,24 @@
-[[2026-12-08]]
+[[2026-12-19]]
 changelogtext = """
 Added:
 - A way to hide the topbar
+- Firefox for Android support
+- Onboarding for first-use! *(Fair note that if you use an old version before this version it will appear on you, you can simply click on "Skip" to close it)*
+- A "Filter out suggestive content" tickbox for Safebooru wallpapers
+- Organization-managed settings via browser policies, in case you want to configure stuff for your devices, you can see the list [here](https://docs.ehis.gay/stuff/ehnewtab/browser-policies/)
+- Export dropdowns for other new tab extensions, if you wanted to leave, which is sad :( but we ain't stopping you
+- Deleting your settings w/ optional backup
+- Light and Dark Mode!
+
+Changed:
+- Wallpaper loading starts immediately instead of waiting for the rest of the new tab setup
+
+Fixed:
+- The Christmas hat now waits for the clock to render before positioning itself
+- Reduced-motion mode no longer makes Christmas lights strobe rapidly
+- The New Year banner uses the countdown year instead of an off-by-one guess
+
+But also **Merry Christmas** to you and hope you celebrate it! (and if you are reading this in new year, then happy new year *i guess*) :D
 """
 
 [[2026-12-06]]

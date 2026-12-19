@@ -209,6 +209,10 @@
     const sndB = new Audio(BASE + 'snd_b.wav');
     const sndRun = new Audio(BASE + 'snd_defeatrun.wav');
     const pointer = { x: -9999, y: -9999 };
+    const onboardingActive = () => {
+      const modal = document.getElementById('onboardingModal');
+      return Boolean(modal && (!modal.hidden || modal.classList.contains('show')));
+    };
 
     let x = -size - 20;
     let y = window.innerHeight * 0.72;
@@ -228,6 +232,11 @@
     let raf = 0;
 
     document.addEventListener('pointermove', (event) => {
+      if (onboardingActive()) {
+        pointer.x = -9999;
+        pointer.y = -9999;
+        return;
+      }
       pointer.x = event.clientX;
       pointer.y = event.clientY;
     }, { passive: true });
@@ -336,7 +345,7 @@
     }
 
     function defeat() {
-      if (done || state === 'sweat' || state === 'run') return;
+      if (onboardingActive() || done || state === 'sweat' || state === 'run') return;
       state = 'sweat';
       sweatTimer = 0;
       runTimer = 0;
@@ -354,6 +363,10 @@
       if (!last) last = ts;
       const dt = Math.min(ts - last, 50);
       last = ts;
+      if (onboardingActive()) {
+        raf = requestAnimationFrame(frame);
+        return;
+      }
       if (!document.hidden && !done) {
         if (state === 'patrol') {
           elapsed += dt;

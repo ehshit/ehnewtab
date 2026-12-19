@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Eh's New Tab",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "description": "Just a New Tab experience, simple, and nothing else",
   "icons": {
     "16": "img/broicon.png",
@@ -14,6 +14,10 @@
   },
   "chrome_settings_overrides": {
     "homepage": "newtab.html"
+  },
+  "options_ui": {
+    "page": "newtab.html",
+    "open_in_tab": true
   },
   "background": {
     "scripts": ["js/background.js"]
@@ -46,6 +50,9 @@
           "none"
         ]
       }
+    },
+    "gecko_android": {
+      "strict_min_version": "128.0"
     }
   }
 }

@@ -157,6 +157,10 @@
       inject(selected.file);
       return;
     }
+    window.MEW_FORCE_DOODLE = '';
+    window.MEW_FORCE_DATE = '';
+    window.MEW_FORCE_TIME = 0;
+    window.MEW_FORCE_STARTED = 0;
     window.MEW_NOW = null;
     for (const file of getScripts(new Date())) inject(file);
   };

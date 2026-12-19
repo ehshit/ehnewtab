@@ -28,7 +28,7 @@
       pointerEvents: 'none',
       zIndex:        '9500',
       willChange:    QUALITY === 'full' ? 'transform' : 'auto',
-      background:    `radial-gradient(circle ${radius}px at 50% 50%, transparent 0%, transparent 55%, rgba(0,0,0,0.97) 100%)`,
+      background:    `radial-gradient(circle ${radius}px at 50% 50%, transparent 0%, transparent 55%, var(--doodle-vignette, rgba(0,0,0,0.97)) 100%)`,
     });
     document.body.appendChild(overlay);
 

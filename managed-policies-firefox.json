@@ -1,0 +1,38 @@
+{
+  "policies": {
+    "3rdparty": {
+      "Extensions": {
+        "ehnewtab@ehis.gay": {
+          "FilterOutSuggestiveContent": true,
+          "IncludeNSFW": false,
+          "WallpaperSource": "safebooru",
+          "SafebooruTags": "sort:score:desc",
+          "DoodlesEnabled": true,
+          "DoodleQuality": "normal",
+          "ColorMode": "dark",
+          "FollowSystemTheme": false,
+          "AutoTimeTheme": false,
+          "Clock24": true,
+          "ClockSeconds": false,
+          "HideTopbar": false,
+          "SkipOnboarding": false,
+          "BookmarksEnabled": true,
+          "BookmarksList": [
+            {
+              "id": "managed-0",
+              "title": "Eh",
+              "url": "https://ehis.gay",
+              "icon": "O"
+            }
+          ],
+          "AllowEditingBookmarkList": true,
+          "AllowImportExport": 0,
+          "CanDeleteSettings": true,
+          "AllowCustomRedditAppId": true,
+          "AllowCustomRedlibInstances": true,
+          "OrgName": "Eh's Org"
+        }
+      }
+    }
+  }
+}

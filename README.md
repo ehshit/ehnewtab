@@ -28,3 +28,6 @@ Usual New Tab extensions are just new tabs without anything else which is *borin
 
 ## Building stuff
 This is just the extension so you can load manifest.json on your browser!
+
+## Organizations
+If you are an organization and want to configure the settings, go [here](https://docs.ehis.gay/stuff/ehnewtab/browser-policies/)!
