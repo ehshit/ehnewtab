@@ -2424,8 +2424,17 @@ html[data-theme="material2"] .toast {
 
   html[data-theme] .settings-tabs,
   .settings-tabs {
+    position: sticky;
+    top: 0;
+    z-index: 3;
     flex-wrap: nowrap;
     overflow-x: auto;
+    background: var(--panel-strong);
+  }
+
+  html[data-theme] .settings section,
+  .settings section {
+    scroll-margin-top: 3.25rem;
   }
 
   html[data-theme] .settings-tab,
@@ -2803,26 +2812,11 @@ html[data-phone="on"][data-gestures="on"] body {
     --onboard-x: 0;
     --onboard-y: calc(-1 * min(24vh, 190px));
   }
-
-  body > .onboarding-card {
-    position: fixed !important;
-    left: 50% !important;
-    bottom: calc(1rem + env(safe-area-inset-bottom)) !important;
-    top: auto !important;
-    width: calc(100% - 2rem) !important;
-    max-width: 520px !important;
-    z-index: 2000006 !important;
-    transform: translateX(-50%) !important;
-  }
-
-  body > .onboarding-spotlight {
-    z-index: 2000005 !important;
-  }
 }
 
 .onboarding-clone {
   position: fixed !important;
-  z-index: 2000004 !important;
+  z-index: 1 !important;
   margin: 0 !important;
   transform: none !important;
   pointer-events: none !important;

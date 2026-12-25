@@ -3,6 +3,64 @@
 
   const BASE = 'assets/seasonal/';
   const loaded = new Set();
+  const resources = new Map();
+  let owner = null;
+  let ownerTimer = 0;
+
+  const bucketFor = (file) => {
+    if (!resources.has(file)) resources.set(file, { nodes: new Set(), timers: new Set(), frames: new Set(), audios: new Set(), listeners: [] });
+    return resources.get(file);
+  };
+
+  const origCreateElement = document.createElement.bind(document);
+  document.createElement = (...args) => {
+    const el = origCreateElement(...args);
+    if (owner) bucketFor(owner).nodes.add(el);
+    return el;
+  };
+  const origAppend = Node.prototype.appendChild;
+  Node.prototype.appendChild = function (node) {
+    if (owner && node && node.nodeType === 1) bucketFor(owner).nodes.add(node);
+    return origAppend.call(this, node);
+  };
+  const origInsert = Element.prototype.insertAdjacentElement;
+  Element.prototype.insertAdjacentElement = function (where, el) {
+    if (owner && el && el.nodeType === 1) bucketFor(owner).nodes.add(el);
+    return origInsert.call(this, where, el);
+  };
+  const origSetInterval = window.setInterval.bind(window);
+  window.setInterval = (...args) => {
+    const id = origSetInterval(...args);
+    if (owner) bucketFor(owner).timers.add(id);
+    return id;
+  };
+  const origSetTimeout = window.setTimeout.bind(window);
+  window.setTimeout = (...args) => {
+    const id = origSetTimeout(...args);
+    if (owner) bucketFor(owner).timers.add(id);
+    return id;
+  };
+  const origRaf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = (...args) => {
+    const id = origRaf(...args);
+    if (owner) bucketFor(owner).frames.add(id);
+    return id;
+  };
+  const OrigAudio = window.Audio;
+  window.Audio = new Proxy(OrigAudio, {
+    construct(target, args, newTarget) {
+      const audio = Reflect.construct(target, args, newTarget);
+      if (owner) bucketFor(owner).audios.add(audio);
+      return audio;
+    },
+  });
+  for (const target of [window, document]) {
+    const orig = target.addEventListener.bind(target);
+    target.addEventListener = (type, fn, opts) => {
+      if (owner) bucketFor(owner).listeners.push({ target, type, fn, opts });
+      return orig(type, fn, opts);
+    };
+  }
   const thanksgivingDay = (year) => {
     const first = new Date(year, 10, 1);
     const offset = (4 - first.getDay() + 7) % 7;
@@ -94,13 +152,49 @@
     meow: { name: 'Meow Day', file: 'meow.js', date: (y) => new Date(y, 2, 22) },
   };
 
+  let autoMode = true;
+
   const inject = (file) => {
     if (loaded.has(file)) return;
     loaded.add(file);
-    const script = document.createElement('script');
+    bucketFor(file);
+    const script = origCreateElement('script');
     script.src = BASE + file;
     script.defer = true;
+    script.dataset.mewDoodle = file;
+    owner = file;
+    clearTimeout(ownerTimer);
+    const settle = () => {
+      ownerTimer = setTimeout(() => { if (owner === file) owner = null; }, 1200);
+    };
+    script.addEventListener('load', settle, { once: true });
+    script.addEventListener('error', settle, { once: true });
     document.head.appendChild(script);
+    settle();
+  };
+
+  const unload = (file) => {
+    const res = resources.get(file);
+    if (res) {
+      res.timers.forEach((id) => { clearInterval(id); clearTimeout(id); });
+      res.frames.forEach((id) => cancelAnimationFrame(id));
+      res.audios.forEach((audio) => { try { audio.pause(); audio.src = ''; } catch {} });
+      res.listeners.forEach(({ target, type, fn, opts }) => {
+        try { target.removeEventListener(type, fn, opts); } catch {}
+      });
+      res.nodes.forEach((node) => { try { node.remove(); } catch {} });
+      resources.delete(file);
+    }
+    document.querySelectorAll('script[data-mew-doodle]').forEach((script) => {
+      if (script.dataset.mewDoodle === file) script.remove();
+    });
+    loaded.delete(file);
+  };
+
+  const unloadAll = () => {
+    owner = null;
+    clearTimeout(ownerTimer);
+    for (const file of [...loaded]) unload(file);
   };
 
   const getScripts = (date) => {
@@ -134,6 +228,7 @@
   };
 
   const start = (choice = 'auto', dateValue = '') => {
+    unloadAll();
     const selected = SEASONAL[choice];
     if (selected) {
       const year = new Date().getFullYear();
@@ -154,6 +249,7 @@
       window.MEW_FORCE_TIME = date.getTime();
       window.MEW_FORCE_STARTED = Date.now();
       window.MEW_NOW = () => new Date(window.MEW_FORCE_TIME + (Date.now() - window.MEW_FORCE_STARTED));
+      autoMode = false;
       inject(selected.file);
       return;
     }
@@ -162,8 +258,14 @@
     window.MEW_FORCE_TIME = 0;
     window.MEW_FORCE_STARTED = 0;
     window.MEW_NOW = null;
+    autoMode = true;
+    tick();
+  };
+
+  const tick = () => {
+    if (!autoMode || window.MEW_FORCE_DOODLE) return;
     for (const file of getScripts(new Date())) inject(file);
   };
 
-  window.MEW_SEASONAL = { SEASONAL, getScripts, start };
+  window.MEW_SEASONAL = { SEASONAL, getScripts, start, tick, unload, unloadAll, get loaded() { return [...loaded]; } };
 })();

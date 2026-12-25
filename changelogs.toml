@@ -1,3 +1,18 @@
+[[2026-12-25]]
+changelogtext = """
+Added:
+- Seasonal doodles now apply in real time, so leaving the new tab open across a date change activates the next doodle automatically without needing a reload
+
+Fixed:
+- Redlib wallpaper fetching now follows pagination properly and pulls a full pool of images (including gallery posts) instead of just the first few
+- Enabling Redlib with an empty instance URL no longer shows a false permission error
+- Switching the background source no longer shuffles a wallpaper from the previous source
+- Onboarding for new seasonal doodles no longer reappears after leaving the tab open across a day change
+- The Christmas/New Year countdown now keeps ticking past midnight instead of freezing or disappearing
+- The onboarding card now stays on top of settings (with the dim backdrop intact) on both phones and desktops
+- Date color in light mode is now readable against light wallpapers instead of turning near-white
+"""
+
 [[2026-12-19]]
 changelogtext = """
 Added:

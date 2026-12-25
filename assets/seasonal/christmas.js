@@ -24,6 +24,10 @@
     return new Date(d.getFullYear() + 1, 0, 1);
   }
 
+  function dateKey(d) {
+    return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+  }
+
   let _xmasResizeTimer = null;
   let _xmasResizeBound = false;
   let _hatClockObserver = null;
@@ -231,6 +235,7 @@
       strip.appendChild(clock);
       let fired = false;
       function tick() {
+        if (!strip.isConnected) return;
         const diff = target - (window.MEW_NOW ? window.MEW_NOW() : new Date());
         if (diff <= 0) { if (!fired) { fired = true; clock.textContent = _t('christmas.zero', null, '🎉 00:00:00'); triggerNewYear(strip, target.getFullYear()); } return; }
         const h = Math.floor(diff / 3600000), m = Math.floor((diff % 3600000) / 60000), s = Math.floor((diff % 60000) / 1000);
@@ -245,6 +250,7 @@
       const clock = document.createElement('span');
       strip.appendChild(clock);
       function tick() {
+        if (!strip.isConnected) return;
         const diff = target - (window.MEW_NOW ? window.MEW_NOW() : new Date());
         if (diff <= 0) { clock.textContent = _t('christmas.hny', null, '🎉 Happy New Year!'); return; }
         const days = Math.floor(diff / 86400000);
@@ -423,12 +429,26 @@ function initTree() {
     if (img.complete) watchClock();
   }
 
+  function refreshStrip(d) {
+    const old = document.getElementById('ny-strip');
+    if (old) old.remove();
+    if (isSnowSeason(d) || isCountdownVisible(d)) initStrip(d);
+  }
+
   function run(d) {
     initLights();
     initTree();
     initShat();
     if (isSnowSeason(d)) initSnow(d);
-    if (isSnowSeason(d) || isCountdownVisible(d)) initStrip(d);
+    refreshStrip(d);
+    let lastDay = dateKey(d);
+    setInterval(() => {
+      const current = window.MEW_NOW ? window.MEW_NOW() : new Date();
+      const key = dateKey(current);
+      if (key === lastDay) return;
+      lastDay = key;
+      refreshStrip(current);
+    }, 1000);
   }
 
   const now = window.MEW_FORCE_DATE ? new Date(window.MEW_FORCE_DATE) : new Date();

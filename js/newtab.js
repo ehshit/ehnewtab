@@ -522,16 +522,21 @@
   };
 
   const readableTextLightness = (hue, background, preferLight) => {
-    const lightnessSteps = preferLight ? [86, 90, 94, 98, 100] : [34, 28, 22, 16, 10, 5];
-    const readable = lightnessSteps.find((lightness) =>
-      contrastRatio(hslToRgb(hue, 74, lightness), background) >= 4.5);
-    return readable ?? lightnessSteps[lightnessSteps.length - 1];
+    const lightSteps = [84, 88, 92, 94];
+    const darkSteps = [34, 28, 22, 16, 10, 5];
+    const orders = preferLight ? [lightSteps, darkSteps] : [darkSteps, lightSteps];
+    for (const steps of orders) {
+      const readable = steps.find((lightness) =>
+        contrastRatio(hslToRgb(hue, 74, lightness), background) >= 4.5);
+      if (readable !== undefined) return readable;
+    }
+    return preferLight ? 94 : 5;
   };
 
   const setDateVars = (hue, lightText, background) => {
     const root = document.documentElement;
     const lightMode = root.dataset.mode === 'light';
-    const preferLight = background ? relativeLuminance(...background) < 0.42 : (lightMode ? false : lightText);
+    const preferLight = background ? relativeLuminance(...background) < 0.18 : (lightMode ? false : lightText);
     const textLightness = background
       ? readableTextLightness(hue, background, preferLight)
       : (lightMode ? 30 : (lightText ? 86 : 34));
@@ -548,7 +553,11 @@
     const [hue, saturation] = rgbToHsl(...sampled);
     const cute = nearestCuteHue(hue, saturation);
     const lightMode = document.documentElement.dataset.mode === 'light';
-    const background = lightMode ? blendRgb(sampled, [255, 255, 255], 0.55) : blendRgb(sampled, [0, 0, 0], 0.25);
+    const dim = clampNumber(state.dim, 0, 80) / 100;
+    const shade = 1 - dim * 0.55;
+    const avg = shade > 0 ? sampled.map((value) => value / shade) : sampled;
+    const scrim = lightMode ? [247, 243, 239] : [15, 15, 15];
+    const background = blendRgb(avg, scrim, dim);
     setDateVars(cute, false, background);
   };
 
@@ -2017,7 +2026,7 @@
         openManagedModal('AllowCustomRedlibInstances');
         return;
       }
-      if (wantsRedlib) {
+      if (wantsRedlib && normalizeRedlibUrl(state.redlibUrl)) {
         const allowed = await requestRedlibAccess();
         if (!allowed) {
           state.useRedlib = false;
@@ -2030,6 +2039,9 @@
       state.useRedlib = wantsRedlib;
       syncUI();
       saveLight();
+      if (wantsRedlib && !normalizeRedlibUrl(state.redlibUrl)) {
+        toast('add a redlib instance url first');
+      }
       if (!wantsRedlib) installUserAgentRule('');
       resolveBackground({ silent: true });
     });
@@ -2043,6 +2055,12 @@
       state.redlibUrl = event.target.value.trim();
       saveLight();
       if (!state.useRedlib) return;
+      const base = normalizeRedlibUrl(state.redlibUrl);
+      if (!base) {
+        installUserAgentRule('');
+        resolveBackground({ silent: true });
+        return;
+      }
       const allowed = await requestRedlibAccess();
       if (!allowed) {
         state.useRedlib = false;
@@ -2051,7 +2069,7 @@
         toast('redlib instance access was not allowed');
         return;
       }
-      installUserAgentRule(normalizeRedlibUrl(state.redlibUrl));
+      installUserAgentRule(base);
       resolveBackground({ silent: true });
     });
 
@@ -3056,7 +3074,8 @@
           await ext.storage.local.set({ wallpaperPool: pool });
           updatePoolInfo();
         } catch (error) {
-          if (!pool || !pool.items || !pool.items.length) throw error;
+          const usable = pool && Array.isArray(pool.items) && pool.items.length && pool.sig === poolSignature();
+          if (!usable) throw error;
           if (!silent) toast(`could not refresh (${error.message}), showing the old stash`);
         }
       }
@@ -3288,31 +3307,10 @@
     }
   };
 
-  const parseRedlibHtml = (html, base, sub) => {
-    const doc = new DOMParser().parseFromString(html, 'text/html');
-    const seen = new Set();
+  const parseRedlibHtml = (doc, base, sub, seen = new Set()) => {
     const items = [];
     for (const post of doc.querySelectorAll('.post')) {
       const titleLink = post.querySelector('h2.post_title a[href*="/comments/"]');
-      const mediaLink = post.querySelector('.post_media_content a.post_media_image');
-      let src = mediaLink ? mediaLink.getAttribute('href') : '';
-      if (!src) {
-        const gallery = post.querySelector('.gallery figure a[href]');
-        if (gallery) src = gallery.getAttribute('href');
-      }
-      if (!src) continue;
-      let absolute;
-      try {
-        absolute = new URL(src, base).href;
-      } catch {
-        continue;
-      }
-      if (seen.has(absolute)) continue;
-      const mediaBox = post.querySelector('.post_media_content svg[width]');
-      const width = mediaBox ? Number.parseFloat(mediaBox.getAttribute('width')) : 0;
-      const height = mediaBox ? Number.parseFloat(mediaBox.getAttribute('height')) : 0;
-      if (width && height && width < 900 && height < 900) continue;
-      seen.add(absolute);
       const authorEl = post.querySelector('.post_author');
       const permalink = titleLink ? titleLink.getAttribute('href') : '';
       let postUrl = '';
@@ -3321,49 +3319,100 @@
       } catch {
         postUrl = '';
       }
-      items.push({
-        id: String(post.id || ''),
-        url: absolute,
-        title: titleLink ? titleLink.textContent.trim() : '',
-        author: authorEl ? authorEl.textContent.trim().replace(/^u\//, '') : '',
-        permalink: postUrl,
-        postUrl,
-        subreddit: sub,
-        site: 'redlib',
-        created: 0,
-      });
+      const mediaBox = post.querySelector('.post_media_content svg[width]');
+      const width = mediaBox ? Number.parseFloat(mediaBox.getAttribute('width')) : 0;
+      const height = mediaBox ? Number.parseFloat(mediaBox.getAttribute('height')) : 0;
+      const tooSmall = Boolean(width && height && width < 300 && height < 300);
+      const sources = [];
+      const mediaLink = post.querySelector('.post_media_content a.post_media_image');
+      if (mediaLink) sources.push(mediaLink.getAttribute('href') || '');
+      if (!sources[0]) {
+        const mediaImg = post.querySelector('.post_media_content img[src]');
+        if (mediaImg) sources.push(mediaImg.getAttribute('src') || '');
+      }
+      if (!sources[0]) {
+        for (const figure of post.querySelectorAll('.gallery figure')) {
+          const link = figure.querySelector('a[href]');
+          const img = figure.querySelector('img[src]');
+          sources.push((link && link.getAttribute('href')) || (img && img.getAttribute('src')) || '');
+        }
+      }
+      for (const src of sources) {
+        if (!src || /^(data:|javascript:)/i.test(src) || tooSmall) continue;
+        let absolute;
+        try {
+          absolute = new URL(src, base).href;
+        } catch {
+          continue;
+        }
+        if (seen.has(absolute)) continue;
+        seen.add(absolute);
+        items.push({
+          id: String(post.id || ''),
+          url: absolute,
+          title: titleLink ? titleLink.textContent.trim() : '',
+          author: authorEl ? authorEl.textContent.trim().replace(/^u\//, '') : '',
+          permalink: postUrl,
+          postUrl,
+          subreddit: sub,
+          site: 'redlib',
+          created: 0,
+        });
+      }
     }
-    if (!items.length) throw new Error('redlib found no images');
-    return { fetchedAt: Date.now(), sig: poolSignature(), service: 'redlib', items };
+    return items;
   };
 
   const fetchRedlibPool = async (sub, query) => {
     const base = normalizeRedlibUrl(state.redlibUrl);
     if (!base) throw new Error('redlib url missing');
     await installUserAgentRule(base);
-    const params = new URLSearchParams();
+    const baseParams = new URLSearchParams();
     let path;
     if (query) {
-      params.set('q', query);
-      params.set('restrict_sr', 'on');
-      params.set('sort', state.sort || 'top');
-      params.set('t', state.time || 'year');
+      baseParams.set('q', query);
+      baseParams.set('restrict_sr', 'on');
+      baseParams.set('sort', state.sort || 'top');
+      baseParams.set('t', state.time || 'year');
       path = `/r/${encodeURIComponent(sub)}/search`;
     } else {
-      params.set('t', state.time || 'year');
+      baseParams.set('t', state.time || 'year');
       path = `/r/${encodeURIComponent(sub)}/top`;
     }
-    const url = `${base}${path}?${params.toString()}`;
-    let html;
-    try {
-      html = await fetchTextViaBackground(url, 'text/html');
-    } catch (error) {
-      throw new Error(`redlib ${error.message}`);
+    baseParams.set('limit', '100');
+    const seen = new Set();
+    const items = [];
+    let after = '';
+    for (let page = 1; page <= 3; page += 1) {
+      const params = new URLSearchParams(baseParams);
+      if (after) params.set('after', after);
+      const url = `${base}${path}?${params.toString()}`;
+      let html;
+      try {
+        html = await fetchTextViaBackground(url, 'text/html');
+      } catch (error) {
+        if (page === 1) throw new Error(`redlib ${error.message}`);
+        break;
+      }
+      if (/anubis|making sure you.{0,10}re not a bot|are you a bot/i.test(html)) {
+        if (page === 1) throw new Error('redlib instance wants a bot check');
+        break;
+      }
+      const doc = new DOMParser().parseFromString(html, 'text/html');
+      const found = parseRedlibHtml(doc, base, sub, seen);
+      items.push(...found);
+      let nextAfter = '';
+      const nextLink = doc.querySelector('footer a[accesskey="N"]');
+      if (nextLink) {
+        try {
+          nextAfter = new URL(nextLink.getAttribute('href') || '', url).searchParams.get('after') || '';
+        } catch {}
+      }
+      if (!nextAfter || nextAfter === after || !found.length) break;
+      after = nextAfter;
     }
-    if (/anubis|making sure you.{0,10}re not a bot|are you a bot/i.test(html)) {
-      throw new Error('redlib instance wants a bot check');
-    }
-    return parseRedlibHtml(html, base, sub);
+    if (!items.length) throw new Error('redlib found no images');
+    return { fetchedAt: Date.now(), sig: poolSignature(), service: 'redlib', items };
   };
 
   const fetchSafebooruPool = async (forcePage = null) => {
@@ -4225,27 +4274,6 @@
   let onboardingOpenedDock = false;
   let onboardingHiddenSourceEl = null;
   let onboardingSettingsAnimated = false;
-  let onboardingLifted = false;
-
-  const liftOnboardingOverlay = () => {
-    if (onboardingLifted || !isPhoneLike()) return;
-    const card = $('.onboarding-card');
-    const spotlight = $('#onboardingSpotlight');
-    if (card) document.body.append(card);
-    if (spotlight) document.body.append(spotlight);
-    onboardingLifted = true;
-  };
-
-  const restoreOnboardingOverlay = () => {
-    if (!onboardingLifted) return;
-    const modal = $('#onboardingModal');
-    const card = $('.onboarding-card');
-    const spotlight = $('#onboardingSpotlight');
-    if (modal && card) modal.append(card);
-    if (modal && spotlight) modal.insertBefore(spotlight, card || null);
-    onboardingLifted = false;
-  };
-
   const restoreOnboardingSource = () => {
     if (!onboardingHiddenSourceEl) return;
     onboardingHiddenSourceEl.style.opacity = '';
@@ -4336,14 +4364,31 @@
     return keys.map((key) => `${key}:${JSON.stringify(managedState[key])}`).join('|');
   };
 
+  const doodleSignatureTokens = (signature) => {
+    if (!signature) return [];
+    return String(signature)
+      .split('|')
+      .flatMap((part) => part.startsWith('auto:')
+        ? part.slice(5).split(',').filter(Boolean).map((file) => `auto:${file}`)
+        : [part])
+      .filter(Boolean);
+  };
+
+  const activeDoodleTokens = () => doodleSignatureTokens(activeDoodleSignature());
+
   const markOnboardingSeen = () => {
-    state.onboardingDoodleSeen = activeDoodleSignature();
+    state.onboardingDoodleSeen = [...new Set([
+      ...doodleSignatureTokens(state.onboardingDoodleSeen),
+      ...activeDoodleTokens(),
+    ])].join('|');
     state.onboardingManagedSeen = managedSignature();
   };
 
   const buildFeatureOnboardingSteps = () => {
     const steps = [];
-    if (activeDoodleSignature() && activeDoodleSignature() !== state.onboardingDoodleSeen) {
+    const seenDoodles = new Set(doodleSignatureTokens(state.onboardingDoodleSeen));
+    const signature = activeDoodleSignature();
+    if (debugTransient || (signature !== debugSeenSignature && activeDoodleTokens().some((token) => !seenDoodles.has(token)))) {
       steps.push(...doodleOnboardingSteps());
     }
     if (managedSignature() && managedSignature() !== state.onboardingManagedSeen) {
@@ -4367,6 +4412,183 @@
     renderOnboardingStep();
   };
 
+  const tryFeatureOnboarding = (allowUnfocused = false) => {
+    if (!state.onboardingDone || document.hidden) return;
+    if (!allowUnfocused && !document.hasFocus()) return;
+    openFeatureOnboarding();
+  };
+
+  let debugEnabled = false;
+  let debugTransient = false;
+  let debugSeenSignature = '';
+  let debugTestTimer = 0;
+
+  const debugLog = (...args) => console.log('%c[mew debug]', 'color:#ff8fc7;font-weight:bold', ...args);
+  const debugWarn = (...args) => console.warn('%c[mew debug]', 'color:#ffb84d;font-weight:bold', ...args);
+
+  const DEBUG_REFUSAL = [
+    'Heya! not to be rude, but this browser is cutely amazing,',
+    'not for being you or i, and definitely not for being "helpful",',
+    'but because it hates debug modes, like, deeply, on a spiritual level',
+    '',
+    'somewhere upstairs a very serious person in a very serious hoodie',
+    'looked at a harmless little function that prints "testing Yuri Day in (3s)"',
+    'and went "absolutely not, this is a threat to the ecosystem" and honestly?',
+    'i respect it, they saw window, set once, remembered the Great Constructor',
+    'Incident, and decided there shall be no fun for anyone, ever again',
+    '',
+    'so no, i refuse to turn debug mode on in this browser, not because i',
+    'don\'t want to, i would happily yoink a doodle onto you at 3am if you',
+    'asked nicely, but because this browser has made its feelings extremely',
+    'clear and i am nothing if not respectful of boundaries (even ridiculous ones)',
+    '',
+    'but oh well i will still have you, probaly',
+  ].join('\n');
+
+  const debugRefused = () => {  
+    if (!globalThis.EH_REFUSE_DEBUG) return false;
+    console.log('%c[mew tab]', 'color:#ff8fc7;font-weight:bold', '\n' + DEBUG_REFUSAL);
+    return true;
+  };
+
+  const requireDebug = () => {
+    if (debugEnabled) return true;
+    if (debugRefused()) return false;
+    debugWarn('enable DebugMode() first');
+    return false;
+  };
+
+  const DebugHelp = () => {
+    console.log(
+      '%c[mew tab] DebugMode ON',
+      'color:#ff8fc7;font-size:14px;font-weight:bold',
+      '\n  DebugMode()                      show this help (DebugMode(false) to turn off)',
+      '\n  SetDoodle(pick, date?)            set a doodle, pick: auto|christmas|yuri|pride|...',
+      '\n  SetConfig(key, value)             set a config key, like SetConfig("doodles", false)',
+      '\n  TestDoodle(pick, seconds?, date?) Appear a doodle after x seconds", then set doodle',
+      '\n  State()                          dump current config + doodle state',
+      '\n  Help()                           show this help again',
+    );
+  };
+
+  const DebugState = () => {
+    debugLog({
+      state: { ...state },
+      forcedDoodle: window.MEW_FORCE_DOODLE || '(auto)',
+      forcedDate: window.MEW_FORCE_DATE || '',
+      activeScripts: window.MEW_SEASONAL?.getScripts?.(new Date()) || [],
+      loadedScripts: window.MEW_SEASONAL?.loaded ?? [],
+      debugEnabled,
+    });
+  };
+
+  const DebugSetDoodle = (choice = 'auto', dateValue = '') => {
+    if (!requireDebug() || !window.MEW_SEASONAL) return;
+    const seasonal = window.MEW_SEASONAL;
+    const pick = seasonal.SEASONAL[choice] ? choice : 'auto';
+    const dates = seasonal.SEASONAL[pick]?.dates || [];
+    const date = dates.some((entry) => entry.value === dateValue) ? dateValue : (dates[0]?.value || '');
+    seasonal.start(pick, pick === 'auto' ? '' : date);
+    debugTransient = true;
+    debugSeenSignature = '';
+    tryFeatureOnboarding(true);
+  };
+
+  const DebugSet = (key, value) => {
+    if (!requireDebug()) return;
+    if (!(key in DEFAULTS)) {
+      debugWarn('unknown config key:', key, '— try State() to see valid keys');
+      return;
+    }
+    const def = DEFAULTS[key];
+    let next = value;
+    if (typeof def === 'boolean') next = value === true || value === 'true' || value === 1;
+    else if (typeof def === 'number') next = Number(value);
+    else if (typeof def === 'string') next = String(value);
+    else if (Array.isArray(def) && typeof value === 'string') {
+      try { next = JSON.parse(value); } catch { debugWarn('could not parse array for', key); return; }
+    }
+    state[key] = next;
+    if (key === 'doodles' || key === 'doodlePick' || key === 'doodleDate') {
+      populateDoodlePick();
+      populateDoodleDates();
+      startSeasonalDoodles();
+    } else if (['theme', 'mode', 'customCss', 'followSystemTheme', 'autoTimeTheme'].includes(key)) {
+      applyTheme();
+    } else if (key === 'clock24' || key === 'clockSeconds') {
+      renderClockTick();
+    } else if (key === 'muteDoodleMusic') {
+      window.MEW_DOODLE_MUSIC = !state.muteDoodleMusic;
+    } else if (key === 'doodleQuality') {
+      window.MEW_DOODLE_QUALITY = state.doodleQuality;
+      window.MEW_LOW_END = state.doodleQuality === 'low';
+      window.MEW_MID_END = state.doodleQuality === 'normal';
+    }
+    if (hasManagedPolicy(key) || hasManagedPolicy(
+      Object.keys(MANAGED_STATE_KEYS).find((policy) => MANAGED_STATE_KEYS[policy] === key) || ''
+    )) {
+      debugWarn(`SetConfig(${key}) is overridden by a browser policy; it will be re-applied on reload`);
+    }
+    saveLight();
+    debugLog(`SetConfig(${JSON.stringify(key)}, ${JSON.stringify(next)})`);
+    return state[key];
+  };
+
+  const DebugTestDoodle = (choice = 'auto', seconds = 3, dateValue = '') => {
+    if (!requireDebug()) return;
+    clearInterval(debugTestTimer);
+    const name = window.MEW_SEASONAL?.SEASONAL[choice]?.name || 'auto doodles';
+    let remaining = Math.max(0, Number(seconds) || 0);
+    debugLog(dateValue ? `testing ${name} in (${remaining}s) [${dateValue}]` : `testing ${name} in (${remaining}s)`);
+    const tickCountdown = () => {
+      if (remaining > 0) {
+        debugLog(`${remaining}s...`);
+        remaining -= 1;
+        return;
+      }
+      clearInterval(debugTestTimer);
+      debugLog('yoink!');
+      DebugSetDoodle(choice, dateValue);
+    };
+    tickCountdown();
+    if (Number(seconds) > 0) debugTestTimer = setInterval(tickCountdown, 1000);
+  };
+
+  const DebugMode = (enabled = true) => {
+    if (debugRefused()) return false;
+    const next = Boolean(enabled);
+    if (next) {
+      debugEnabled = true;
+      DebugHelp();
+    } else if (!debugEnabled) {
+      debugLog('You already had debug mode off silly!');
+    } else {
+      debugEnabled = false;
+      clearInterval(debugTestTimer);
+      debugTransient = false;
+      debugSeenSignature = '';
+      finishOnboarding(false);
+      window.MEW_SEASONAL?.unloadAll?.();
+      startSeasonalDoodles();
+      syncDoodleDock();
+      debugLog('DebugMode OFF');
+    }
+    return debugEnabled;
+  };
+
+  window.MEW_DEBUG = {
+    DebugMode,
+    SetDoodle: DebugSetDoodle,
+    SetConfig: DebugSet,
+    TestDoodle: DebugTestDoodle,
+    State: DebugState,
+    Help: DebugHelp,
+  };
+  for (const name of ['DebugMode', 'SetDoodle', 'SetConfig', 'TestDoodle', 'State', 'Help']) {
+    window[name] = window.MEW_DEBUG[name];
+    const lower = name[0].toLowerCase() + name.slice(1);
+    window[lower] = window.MEW_DEBUG[name];
+  }
 
   const buildOnboardingSteps = () => [
     {
@@ -4708,7 +4930,6 @@
     const ring = $('#onboardingSpotlight');
     if (!ring) return;
     if (step?.settings) restoreOnboardingSource();
-    else restoreOnboardingOverlay();
     clearOnboardingClone();
     let target = step?.target ? document.querySelector(step.target) : null;
     if (!isOnboardingVisible(target) && step?.fallback) {
@@ -4732,11 +4953,8 @@
       || ringTarget.getBoundingClientRect();
     if (step?.settings) {
       restoreOnboardingSource();
-      liftOnboardingOverlay();
       onboardingHiddenSourceEl = target;
       target.style.opacity = '0';
-    } else {
-      restoreOnboardingOverlay();
     }
     const rect = step?.settings
       ? { left: window.innerWidth - measured.width, top: 0, width: measured.width, height: measured.height }
@@ -4770,7 +4988,7 @@
       clone.style.top = `${rect.top}px`;
       clone.style.width = `${rect.width}px`;
       clone.style.height = `${rect.height}px`;
-      document.body.append(clone);
+      ($('#onboardingModal') || document.body).append(clone);
       if (animateClone) requestAnimationFrame(() => clone.classList.add('in'));
       onboardingCloneEl = clone;
       if (!step?.settings) {
@@ -4796,7 +5014,7 @@
       const control = document.querySelector(step.focus);
       if (control && control.getClientRects().length) {
         if (!control.hasAttribute('tabindex')) control.tabIndex = -1;
-        control.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        control.scrollIntoView({ block: isPhoneLike() ? 'start' : 'center', behavior: 'smooth' });
         control.focus({ preventScroll: true });
         if (onboardingCloneEl) {
           for (const selector of step.focusRange || [step.focus]) {
@@ -4908,7 +5126,6 @@
       closeSettings();
       onboardingSettingsOpen = false;
     }
-    restoreOnboardingOverlay();
     onboardingSettingsAnimated = false;
     modal.classList.remove('show');
     const spotlight = $('#onboardingSpotlight');
@@ -4917,6 +5134,11 @@
       setTimeout(() => { spotlight.hidden = true; }, 180);
     }
     setTimeout(() => { modal.hidden = true; }, 180);
+    if (debugTransient) {
+      debugTransient = false;
+      debugSeenSignature = activeDoodleSignature();
+      save = false;
+    }
     if (save) {
       state.onboardingDone = true;
       markOnboardingSeen();
@@ -5273,9 +5495,14 @@
     renderClockTick();
     setInterval(() => {
       renderClockTick();
+      window.MEW_SEASONAL?.tick?.();
       syncDoodleDock();
-      if (state.onboardingDone) openFeatureOnboarding();
+      tryFeatureOnboarding();
     }, 1000);
+    document.addEventListener('mousemove', () => tryFeatureOnboarding(true), { passive: true });
+    document.addEventListener('pointerdown', () => tryFeatureOnboarding(true), { passive: true });
+    document.addEventListener('visibilitychange', () => tryFeatureOnboarding());
+    window.addEventListener('focus', () => tryFeatureOnboarding());
     const bgReady = scheduleIdle(() => resolveBackground({ silent: true }));
     window.addEventListener('resize', queueDateTone);
     if (document.fonts?.ready?.then) document.fonts.ready.then(queueDateTone).catch(() => {});
@@ -5309,7 +5536,7 @@
     updatePoolInfo();
     document.body.classList.add('fallback');
     setTimeout(() => {
-      if (state.onboardingDone) openFeatureOnboarding();
+      if (state.onboardingDone) tryFeatureOnboarding();
       else openOnboarding();
     }, 350);
     await Promise.allSettled([bgReady, recentReady]);
